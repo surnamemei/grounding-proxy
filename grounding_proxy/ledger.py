@@ -7,16 +7,22 @@ A conversation is identified by its text so far, including the model's own earli
 the receipts are filed under "transcript + this reply", and the next request finds them by its earlier transcript.
 Two conversations share receipts only if their whole transcripts match, model replies included. (An earlier key,
 system prompt + first user message, merged different conversations that opened the same way; in the live test that
-leaked one session's receipts into others.) Receipts get stable ids (R1, R2, ...) in the order they were first seen. Each has a named status: OK, FAILED, EMPTY or UNKNOWN (timed out or no clear answer:
+leaked one session's receipts into others.) A client may also send a conversation id (X-Grounding-Session header),
+and a history whose oldest turns were cut is still found by its last SUFFIX text turns. Receipts get stable ids (R1, R2, ...) in the order they were first seen. Each has a named status: OK, FAILED, EMPTY or UNKNOWN (timed out or no clear answer:
 it may or may not have taken effect).
+
+Memory only by default. With a file path the ledger is also kept in SQLite (standard library), so receipts survive a
+restart; entries older than ttl_days are deleted. The file holds tool arguments and results: keep it private.
 """
 import hashlib
 import json
+import os
 import re
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from .receipts import Session, text_of
 
@@ -72,11 +78,15 @@ def _norm(t):
 
 
 def _chain(messages):
-    """user and assistant text turns, in order (tool messages and tool-call-only assistant messages left out, so a
-    client that drops them still gives the same chain)"""
+    """user and assistant text turns, in order. Tool messages and every assistant message that carries tool calls are
+    left out, text included: that text is a step inside the turn, and a client that keeps only the final reply would
+    otherwise give a different chain next turn (live run v11: "said it would create the ticket" text broke the chain,
+    the receipts were lost and the model "corrected" a ticket it had really created)"""
     out = []
     for m in messages:
         r = m.get("role")
+        if r == "assistant" and m.get("tool_calls"):
+            continue
         if r in ("user", "assistant"):
             t = _norm(m.get("content"))
             if t:
@@ -88,33 +98,99 @@ def _h(chain):
     return hashlib.sha1("\x00".join(chain).encode("utf-8")).hexdigest()
 
 
-def prior_key(messages):
-    """key of the transcript before the current user message; None on a first turn (nothing to look up)"""
+SUFFIX = 6     # text turns in the fallback key, for clients that cut the oldest turns from the history
+
+
+def _prior(messages):
     ch = _chain(messages)
     while ch and ch[-1].startswith("u:"):
         ch.pop()
+    return ch
+
+
+def prior_key(messages):
+    """key of the transcript before the current user message; None on a first turn (nothing to look up)"""
+    ch = _prior(messages)
     return _h(ch) if ch else None
 
 
+def _keys(ch, session=None, lookup=False):
+    """lookup keys, most specific first: the session id the client sent, the whole transcript, and the last SUFFIX
+    text turns (filed only for transcripts longer than that: short ones are too alike across conversations; a cut
+    history may be looked up with exactly SUFFIX turns)"""
+    ks = []
+    if session:
+        ks.append("s:" + str(session))
+    if ch:
+        ks.append(_h(ch))
+        if len(ch) > SUFFIX or lookup and len(ch) == SUFFIX:
+            ks.append("t:" + _h(ch[-SUFFIX:]))
+    return ks
+
+
 class Ledger:
-    def __init__(self, max_conversations=2000, max_receipts=400):
+    def __init__(self, max_conversations=2000, max_receipts=400, path=None, ttl_days=30):
         self.lock = threading.Lock()
-        self.convs = OrderedDict()      # transcript key -> [Receipt]
+        self.convs = OrderedDict()      # key -> ([Receipt], user turns in the transcript it was filed under)
         self.max_conversations = max_conversations
         self.max_receipts = max_receipts
+        self.ttl = ttl_days * 86400 if ttl_days else None
+        self.db = None
+        if path:
+            new = not os.path.exists(path)
+            self.db = sqlite3.connect(path, check_same_thread=False)
+            if new:
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("CREATE TABLE IF NOT EXISTS convs (k TEXT PRIMARY KEY, receipts TEXT, n INTEGER, ts REAL)")
+            self._purge()
 
-    def observe(self, messages, cfg=None):
+    def _purge(self):
+        if self.db is not None and self.ttl:
+            self.db.execute("DELETE FROM convs WHERE ts < ?", (time.time() - self.ttl,))
+            self.db.commit()
+
+    def _get(self, k):
+        if k in self.convs:
+            return self.convs[k]
+        if self.db is not None:
+            row = self.db.execute("SELECT receipts, n FROM convs WHERE k = ?", (k,)).fetchone()
+            if row:
+                return [Receipt(**d) for d in json.loads(row[0])], row[1]
+        return None
+
+    def _put(self, k, receipts, n):
+        self.convs.pop(k, None)
+        self.convs[k] = (receipts, n)
+        while len(self.convs) > self.max_conversations:
+            self.convs.popitem(last=False)
+        if self.db is not None:
+            self.db.execute("INSERT OR REPLACE INTO convs VALUES (?, ?, ?, ?)",
+                            (k, json.dumps([asdict(r) for r in receipts], ensure_ascii=False), n, time.time()))
+
+    def observe(self, messages, cfg=None, session=None):
         """receipts of this conversation: those filed for its earlier transcript plus those in this request.
         returns (receipts, ids present in this request, ids from this turn)"""
         s = Session(messages, cfg or {})
-        k = prior_key(messages)
+        ch = _prior(messages)
+        prior, shift = [], 0
         with self.lock:
-            prior = list(self.convs.get(k, [])) if k else []
+            for k in _keys(ch, session, lookup=True):
+                hit = self._get(k)
+                if hit:
+                    got, n_filed = hit
+                    prior = list(got)
+                    # a client that cut old turns numbers them from 1 again: move this request's turns onto the filed count
+                    shift = max(0, n_filed - sum(1 for x in ch if x.startswith("u:")))
+                    break
         receipts = [Receipt(r.rid, r.tool, r.args, r.content, r.status, r.kind, r.turn, r.nth) for r in prior]
         seen = {r.key(): r for r in receipts}
         present, current, counts = set(), set(), {}
         for r in s.records:
-            rc = Receipt("", r.tool, r.args, r.content, status_of(r), r.kind, r.turn)
+            rc = Receipt("", r.tool, r.args, r.content, status_of(r), r.kind, r.turn + shift)
             base = rc.key()[:4]
             rc.nth = counts.get(base, 0)
             counts[base] = rc.nth + 1
@@ -133,7 +209,7 @@ class Ledger:
         # of it the model later "corrects" an earlier time that was right
         clk = system_clock(messages)
         if clk:
-            n = sum(1 for m in messages if m.get("role") == "user")
+            n = sum(1 for m in messages if m.get("role") == "user") + shift
             rc = Receipt("", "clock", {}, clk, "OK", "time", n)
             got = seen.get(rc.key())
             if got is None:
@@ -144,14 +220,18 @@ class Ledger:
             current.add(got.rid)
         return receipts[-self.max_receipts:], present, current
 
-    def commit(self, messages, reply_text, receipts):
+    def commit(self, messages, reply_text, receipts, session=None):
         """file the receipts under transcript + final reply, for the next request to find"""
         t = _norm(reply_text)
         if not t:
             return
-        k = _h(_chain(messages) + ["a:" + t])
+        ch = _chain(messages) + ["a:" + t]
+        n = max([r.turn for r in receipts] + [sum(1 for x in ch if x.startswith("u:"))])
         with self.lock:
-            self.convs.pop(k, None)
-            self.convs[k] = list(receipts)
-            while len(self.convs) > self.max_conversations:
-                self.convs.popitem(last=False)
+            for k in _keys(ch, session):
+                self._put(k, list(receipts), n)
+            if self.db is not None:
+                self.db.commit()
+                self.commits = getattr(self, "commits", 0) + 1
+                if self.commits % 200 == 0:
+                    self._purge()

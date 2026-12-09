@@ -109,6 +109,12 @@ HWHY_ZH = {"no record": "没有任何记录"}
 HWHY_EN = {"no record": "has no record"}
 
 
+NOT_DONE = re.compile(r"fail|did ?n[o']t|not (?:been )?(?:created|done|go(?:ne)? through|succeed|complete)|was not|wasn't|no ticket|timed? ?out|503|"
+                      r"失败|没有(?:成功|创建|建成|完成|生效)|未(?:成功|创建|完成|生效)|没建|超时|不明", re.I)
+RETRIED = re.compile(r"both|twice|two attempts|second (?:attempt|try)|again|retried|retry (?:also|failed)|tried (?:it )?(?:once more|again)|"
+                     r"两次|再次|又失败|重试(?:后|了|也)|再试(?:了|一次也)", re.I)
+
+
 def review(body, msg, cfg=None, ledger_state=None, declared=False):
     """msg: the assistant message from upstream; ledger_state: (receipts, present ids, current ids) or None;
     declared: the request asked for a [[...]] header. returns (findings, retry note or None, cleaned reply text)"""
@@ -172,6 +178,11 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
                 continue
             same = [r for r in cur if r.tool == w.tool and r.args == w.args]
             if len(same) == 1 and not any(r.tool == w.tool and r.kind == "write" and r.status == "OK" and r.args == w.args for r in cur[i + 1:]):
+                # a reply that plainly says it was not done, without claiming a retry, is already right: retrying it
+                # in the live run (v12) only produced empty answers
+                if NOT_DONE.search(text) and not RETRIED.search(text):
+                    f["logged"].append({"rule": "write_once", "text": "reply says not done; no retry"})
+                    break
                 hits.append(type("X", (), {"rule": "write_once", "text": w.tool})())
                 break
     f["retry_rules"] = [{"rule": x.rule, "text": getattr(x, "text", "").strip()} for x in hits]

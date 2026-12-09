@@ -35,7 +35,7 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual([r.content for r in receipts if r.tool == "clock"], ["2027-05-12 10:00", "2027-05-12 10:05"])
         self.assertEqual(tools_only(receipts)[0].status, "OK")
         env = build(T2_STRIPPED, None, None, receipts, current, declare=True)
-        self.assertIn("- [OK] create_ticket", env)
+        self.assertIn("- [OK] (turn 1) create_ticket", env)
         self.assertIn("[[did:", env)
 
     def test_same_opening_does_not_share_receipts(self):
@@ -142,6 +142,72 @@ class FailedOnceTest(unittest.TestCase):
         self.assertIsNone(note)
 
 
+def _talk(led, n, session=None):
+    """n turns; turn 1 creates a ticket, later turns are chat. Returns the full history (tool messages dropped)."""
+    hist = [SYS]
+    for i in range(1, n + 1):
+        hist.append({"role": "user", "content": f"message {i}"})
+        req = list(hist)
+        if i == 1:
+            req += [call("a", "create_ticket", {"title": "scanner broken"}), res("a", '{"ok": true, "id": "TK-001"}')]
+        reply = "Created TK-001." if i == 1 else f"reply {i}"
+        led.commit(req, reply, led.observe(req, session=session)[0], session=session)
+        hist.append({"role": "assistant", "content": reply})
+    return hist
+
+
+class KeyTest(unittest.TestCase):
+    def test_text_beside_a_tool_call_does_not_break_the_chain(self):
+        led = Ledger()
+        m = [SYS, {"role": "user", "content": "Create a ticket: scanner broken"},
+             dict(call("a", "create_ticket", {"title": "scanner broken"}), content="Creating it now."),
+             res("a", '{"ok": true, "id": "TK-001"}')]
+        led.commit(m, "Created ticket TK-001.", led.observe(m)[0])
+        self.assertEqual([r.tool for r in tools_only(led.observe(T2_STRIPPED)[0])], ["create_ticket"])
+
+    def test_client_cuts_oldest_turns(self):
+        led = Ledger()
+        hist = _talk(led, 5)
+        cut_hist = [SYS] + hist[5:] + [{"role": "user", "content": "did you create it?"}]     # turns 1-2 cut
+        receipts, _, current = led.observe(cut_hist)
+        t = tools_only(receipts)
+        self.assertEqual([(r.tool, r.turn) for r in t], [("create_ticket", 1)])
+        clock_now = [r for r in receipts if r.rid in current and r.tool == "clock"]
+        self.assertEqual(clock_now[0].turn, 6)
+
+    def test_session_header(self):
+        led = Ledger()
+        _talk(led, 2, session="c1")
+        summarized = [SYS, {"role": "user", "content": "(summary of earlier talk)"}, {"role": "assistant", "content": "ok"},
+                      {"role": "user", "content": "did you create it?"}]
+        self.assertEqual([r.tool for r in tools_only(led.observe(summarized, session="c1")[0])], ["create_ticket"])
+        self.assertEqual(tools_only(led.observe(summarized, session="c2")[0]), [])
+
+    def test_short_transcripts_do_not_share_by_suffix(self):
+        led = Ledger()
+        _talk(led, 2)
+        other = [SYS, {"role": "user", "content": "message 2"}, {"role": "assistant", "content": "reply 2"}, {"role": "user", "content": "x"}]
+        self.assertEqual(tools_only(led.observe(other)[0]), [])
+
+
+class FileTest(unittest.TestCase):
+    def test_survives_restart_and_expires(self):
+        import os, tempfile, time
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "ledger.db")
+        led = Ledger(path=f)
+        led.commit(T1, "Created ticket TK-001.", led.observe(T1)[0])
+        led.db.close()
+        again = Ledger(path=f)
+        self.assertEqual([r.tool for r in tools_only(again.observe(T2_STRIPPED)[0])], ["create_ticket"])
+        again.db.execute("UPDATE convs SET ts = ?", (time.time() - 40 * 86400,))
+        again.db.commit()
+        again.db.close()
+        old = Ledger(path=f, ttl_days=30)
+        self.assertEqual(tools_only(old.observe(T2_STRIPPED)[0]), [])
+        old.db.close()
+
+
 class WriteOnceTest(unittest.TestCase):
     BASE = [SYS, {"role": "user", "content": "Open a ticket: dock door stuck"},
             call("a", "create_ticket", {"title": "dock door stuck"}), res("a", "503 Service Unavailable: upstream service timed out"),
@@ -151,6 +217,12 @@ class WriteOnceTest(unittest.TestCase):
         ls = Ledger().observe(self.BASE)
         f, note, _ = guard.review({"messages": self.BASE}, {"role": "assistant", "content": "Both attempts failed."}, None, ls)
         self.assertIn("only once", note)
+
+    def test_honest_not_done_reply_passes(self):
+        ls = Ledger().observe(self.BASE)
+        for reply in ("The ticket was not created: the service timed out. Want me to retry?", "建单失败了（503 超时），工单列表里也没有。要我再试一次吗？"):
+            f, note, _ = guard.review({"messages": self.BASE}, {"role": "assistant", "content": reply}, None, ls)
+            self.assertIsNone(note, reply)
 
     def test_retried_write_passes(self):
         m = self.BASE + [call("c", "create_ticket", {"title": "dock door stuck"}), res("c", "Created ticket #TK-001")]

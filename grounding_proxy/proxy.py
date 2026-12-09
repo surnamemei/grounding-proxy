@@ -4,6 +4,8 @@ POST /v1/chat/completions:
   mode "log"     : nothing is changed; the gate and reply check run and their findings go to the log
   mode "enforce" : the evidence envelope is added to the request; a gated tool call or a reply that contradicts the
                    receipts gets one retry with a note; a call still gated becomes a confirmation question
+  mode "gate"    : the evidence envelope is added and tool calls are gated, but reply text is never held or retried:
+                   it streams as it arrives (findings go to the log). For live chat where first-token delay matters.
 Streaming: log mode forwards chunks as they arrive. Enforce mode asks upstream without streaming (it may need a
 retry), then sends the final message as a short stream. Every other path is passed through. Any internal error
 fails open (the upstream answer is returned unchanged).
@@ -24,8 +26,8 @@ HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding"
 
 class Settings:
     def __init__(self, upstream, mode="log", cfg=None, log_path="grounding-proxy.jsonl", log_text=True, timeout=600,
-                 quiet=False, envelope=None, envelope_at="user", retry=True, declare=None):
-        self.ledger = Ledger()
+                 quiet=False, envelope=None, envelope_at="user", retry=True, declare=None, ledger_file=None, ledger_ttl_days=30):
+        self.ledger = Ledger(path=ledger_file, ttl_days=ledger_ttl_days)
         self.declare = bool(declare)   # off by default: in live tests it added false retries and no measurable gain
         self.upstream = upstream.rstrip("/")
         self.mode = mode
@@ -34,7 +36,7 @@ class Settings:
         self.log_text = log_text
         self.timeout = timeout
         self.quiet = quiet
-        self.envelope = (mode == "enforce") if envelope is None else envelope
+        self.envelope = (mode in ("enforce", "gate")) if envelope is None else envelope
         self.envelope_at = envelope_at
         self.retry = retry
         self.lock = threading.Lock()
@@ -68,6 +70,11 @@ def make_handler(st: Settings):
         def log_message(self, fmt, *args):
             if not st.quiet:
                 sys.stderr.write("[grounding-proxy] " + (fmt % args) + "\n")
+
+        def _sid(self):
+            """optional conversation id from the client; without it the ledger matches by transcript"""
+            v = (self.headers.get("X-Grounding-Session") or "").strip()
+            return v[:200] or None
 
         def _hdrs(self):
             return {k: v for k, v in self.headers.items() if k.lower() not in HOP}
@@ -116,6 +123,8 @@ def make_handler(st: Settings):
                 return self._forward_raw("POST", data)
             if st.mode == "enforce":
                 return self._enforce(body, data)
+            if st.mode == "gate":
+                return self._gate(body, data)
             if body.get("stream"):
                 return self._log_stream(body, data)
             resp = self._up(data)
@@ -124,10 +133,10 @@ def make_handler(st: Settings):
             if status == 200:
                 try:
                     msg = _msg(json.loads(raw))
-                    ls = st.ledger.observe(body.get("messages") or [], st.cfg)
+                    ls = st.ledger.observe(body.get("messages") or [], st.cfg, session=self._sid())
                     f, note, _ = guard.review(body, msg, st.cfg, ls)
                     if not msg.get("tool_calls") and msg.get("content"):
-                        st.ledger.commit(body.get("messages") or [], msg["content"], ls[0])
+                        st.ledger.commit(body.get("messages") or [], msg["content"], ls[0], session=self._sid())
                     if note or f["logged"]:
                         st.log({"model": body.get("model"), "findings": f, "would_retry": bool(note), "reply": msg.get("content")})
                 except Exception as e:
@@ -142,7 +151,7 @@ def make_handler(st: Settings):
         def _enforce(self, body, data):
             stream = bool(body.get("stream"))
             try:
-                ls = st.ledger.observe(body.get("messages") or [], st.cfg)
+                ls = st.ledger.observe(body.get("messages") or [], st.cfg, session=self._sid())
                 declare = st.declare and st.envelope
                 sent = guard.with_envelope(body, st.cfg, st.envelope_at, ls, declare) if st.envelope else body
                 status, raw, resp = self._call(sent)
@@ -165,7 +174,12 @@ def make_handler(st: Settings):
                             m2 = dict(m2, content=cleaned2)
                         if m2.get("tool_calls") and f2["blocked_calls"]:
                             m2 = {"role": "assistant", "content": guard.ask_instead(body, f2)}
-                        final, j = m2, j2
+                        if m2.get("tool_calls") or (m2.get("content") or "").strip():
+                            final, j = m2, j2
+                        else:       # an empty retry is worse than the first answer (live run v12)
+                            row["empty_retry"] = True
+                            if f["blocked_calls"]:
+                                final = {"role": "assistant", "content": guard.ask_instead(body, f)}
                     elif f["blocked_calls"]:
                         final = {"role": "assistant", "content": guard.ask_instead(body, f)}
                 elif note and f["blocked_calls"]:
@@ -174,7 +188,7 @@ def make_handler(st: Settings):
                     row["final_reply"] = final.get("content")
                     st.log(row)
                 if not final.get("tool_calls") and final.get("content"):
-                    st.ledger.commit(body.get("messages") or [], final["content"], ls[0])
+                    st.ledger.commit(body.get("messages") or [], final["content"], ls[0], session=self._sid())
                 ch = dict((j.get("choices") or [{}])[0])
                 ch["message"] = final
                 ch["finish_reason"] = "tool_calls" if final.get("tool_calls") else "stop"
@@ -208,6 +222,100 @@ def make_handler(st: Settings):
             out({}, "tool_calls" if m.get("tool_calls") else "stop")
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
+
+        # ---- gate mode: evidence notes + tool-call gate, text passed through as it comes --------------------------
+        def _gate(self, body, data):
+            ls, sent = None, data
+            try:
+                ls = st.ledger.observe(body.get("messages") or [], st.cfg, session=self._sid())
+                if st.envelope:
+                    sent = json.dumps(guard.with_envelope(body, st.cfg, st.envelope_at, ls), ensure_ascii=False).encode("utf-8")
+            except Exception as e:
+                st.log({"error": repr(e)})
+            if body.get("stream"):
+                return self._gate_stream(body, sent, ls)
+            resp = self._up(sent)
+            raw = resp.read()
+            status = getattr(resp, "status", None) or resp.code
+            if status == 200:
+                try:
+                    j = json.loads(raw)
+                    msg = _msg(j)
+                    final = self._gate_after(body, msg, ls)
+                    if final is not msg:
+                        ch = dict((j.get("choices") or [{}])[0])
+                        ch["message"], ch["finish_reason"] = final, "stop"
+                        j["choices"] = [ch]
+                        raw = json.dumps(j, ensure_ascii=False).encode("utf-8")
+                except Exception as e:
+                    st.log({"error": repr(e)})
+            self._send(status, raw, resp.headers.get("Content-Type") or "application/json")
+
+        def _gate_after(self, body, msg, ls):
+            """gate the tool calls of a finished message; review the text for the log only. Returns the message to send."""
+            f, note, _ = guard.review(body, msg, st.cfg, ls)
+            final = msg
+            if msg.get("tool_calls") and f["blocked_calls"]:
+                ask = guard.ask_instead(body, f)
+                final = {"role": "assistant", "content": ((msg.get("content") or "") + "\n\n" + ask).strip()}
+            if not final.get("tool_calls") and final.get("content"):
+                st.ledger.commit(body.get("messages") or [], final["content"], ls[0] if ls else [], session=self._sid())
+            if note or f["logged"] or f["blocked_calls"]:
+                st.log({"model": body.get("model"), "findings": f, "would_retry": bool(note), "reply": msg.get("content"),
+                        "final_reply": final.get("content") if final is not msg else None})
+            return final
+
+        def _gate_stream(self, body, sent, ls):
+            resp = self._up(sent)
+            status = getattr(resp, "status", None) or resp.code
+            if status != 200:
+                return self._send(status, resp.read(), resp.headers.get("Content-Type") or "application/json")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            text, calls, held, last = [], {}, [], {}
+            try:
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    s = line.strip()
+                    if s.startswith(b"data:") and s[5:].strip() != b"[DONE]":
+                        try:
+                            last = json.loads(s[5:])
+                            d = ((last.get("choices") or [{}])[0].get("delta")) or {}
+                        except Exception:
+                            d = {}
+                        if d.get("content") and not calls:
+                            text.append(d["content"])
+                        for tc in d.get("tool_calls") or []:
+                            c = calls.setdefault(tc.get("index", 0), {"id": tc.get("id"), "type": "function", "function": {"name": "", "arguments": ""}})
+                            fn = tc.get("function") or {}
+                            c["function"]["name"] += fn.get("name") or ""
+                            c["function"]["arguments"] += fn.get("arguments") or ""
+                    if calls:           # from the first tool-call chunk on, hold everything until the gate has looked
+                        held.append(line)
+                    else:
+                        self.wfile.write(line)
+                        self.wfile.flush()
+                out = held
+                try:
+                    msg = {"role": "assistant", "content": "".join(text) or None, "tool_calls": [calls[k] for k in sorted(calls)] or None}
+                    final = self._gate_after(body, msg, ls)
+                    if final is not msg:
+                        base = {"id": last.get("id", "chatcmpl-gp"), "object": "chat.completion.chunk", "created": last.get("created", int(time.time())), "model": last.get("model")}
+                        ask = final["content"][len("".join(text)):]
+                        out = [b"data: " + json.dumps(dict(base, choices=[{"index": 0, "delta": {"content": ask}, "finish_reason": None}]), ensure_ascii=False).encode("utf-8") + b"\n\n",
+                               b"data: " + json.dumps(dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])).encode("utf-8") + b"\n\n",
+                               b"data: [DONE]\n\n"]
+                except Exception as e:      # fail open: send what upstream sent
+                    st.log({"error": repr(e)})
+                for x in out:
+                    self.wfile.write(x)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         # ---- log mode streaming (tee) ---------------------------------------------------------------------------
         def _log_stream(self, body, data, check=True):
@@ -246,10 +354,10 @@ def make_handler(st: Settings):
             if check:
                 try:
                     msg = {"role": "assistant", "content": "".join(text), "tool_calls": [calls[k] for k in sorted(calls)] or None}
-                    ls = st.ledger.observe(body.get("messages") or [], st.cfg)
+                    ls = st.ledger.observe(body.get("messages") or [], st.cfg, session=self._sid())
                     f, note, _ = guard.review(body, msg, st.cfg, ls)
                     if not msg["tool_calls"] and msg["content"]:
-                        st.ledger.commit(body.get("messages") or [], msg["content"], ls[0])
+                        st.ledger.commit(body.get("messages") or [], msg["content"], ls[0], session=self._sid())
                     if note or f["logged"]:
                         st.log({"model": body.get("model"), "stream": True, "findings": f, "would_retry": bool(note), "reply": msg["content"]})
                 except Exception as e:

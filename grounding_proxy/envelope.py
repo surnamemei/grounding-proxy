@@ -21,8 +21,8 @@ TXT = {
     "en": {"head": "[Grounding notes from the system, not from the user: the records of this conversation]",
            "now": "Current time", "noclock": "(not given: do not state the current time unless a tool returns it)",
            "corr": "Updates and corrections the user gave in this conversation (they override older tool results and the old values; mention the old value only as old)",
-           "rec": "Earlier tool receipts that are not in the messages above, and the clock at each turn (status, call, result; one line per call). These calls really happened; trust them over memory. Tool results already shown above are not repeated here",
-           "this": "this turn", "none": "(none)",
+           "rec": "Tool receipts with the turn they happened in, and the clock at each turn (status, call, result; one line per call). Every earlier call is listed; calls of this turn are listed only if the messages above do not show them. These calls really happened; trust them over memory",
+           "this": "this turn", "none": "(none)", "turn": "turn {n}", "above": "result is in the messages above",
            "notsent": "(earlier tool messages were not sent with this request; earlier calls may have happened: do not deny or doubt earlier replies because of this)",
            "notcalled": "Tools NOT called in this turn",
            "status": "Status: OK = done/returned data; FAILED = did not succeed (a failed lookup can simply be retried); EMPTY = ran, found nothing; UNKNOWN = an action with no clear answer: it may or may not have taken effect (check before repeating it).",
@@ -33,8 +33,8 @@ TXT = {
     "zh": {"head": "【对话依据：来自系统，不是用户说的。本次对话的记录】",
            "now": "当前时间", "noclock": "（未提供：除非工具返回了时间，不要说出现在几点）",
            "corr": "用户在本次对话里给出的更新和更正（以它们为准，覆盖较早的工具结果和旧值；提到旧值时要说明是旧的）",
-           "rec": "上面消息里没有的、之前的工具回执，以及每一轮的时钟（状态、调用、结果；每次调用一行）。这些调用真实发生过，以它们为准，不要凭记忆。上面已经显示的工具结果这里不重复",
-           "this": "本轮", "none": "（无）",
+           "rec": "工具回执（注明是第几轮）以及每一轮的时钟（状态、调用、结果；每次调用一行）。之前各轮的调用都列出；本轮的调用只列上面消息里没显示的。这些调用真实发生过，以它们为准，不要凭记忆",
+           "this": "本轮", "none": "（无）", "turn": "第{n}轮", "above": "结果在上面的消息里",
            "notsent": "（这次请求没有附带之前的工具消息：之前可能调用过工具，不要因此否认或怀疑之前的回复）",
            "notcalled": "本轮没有调用的工具",
            "status": "状态：OK = 已完成/返回了数据；FAILED = 没有成功（查询失败可以直接重试）；EMPTY = 执行了但没找到；UNKNOWN = 操作没有明确结果，可能生效也可能没有（重复之前先查一下）。",
@@ -128,12 +128,17 @@ def build(messages, tools=None, cfg=None, receipts=None, current=None, declare=F
     out.append(L["rec"] + ":")
     # list only what the messages do not already show: a call shown twice reads as two calls
     # (live runs: "both attempts returned 503" after one call, "duplicate" after one create)
-    shown = [r for r in receipts if r.kind == "time" or r.rid not in present]
+    # calls of this turn that the messages show are left out (shown twice they read as two calls); earlier calls the
+    # messages show get one short line with their turn, so the model can tell when each happened and that it did
+    shown = [r for r in receipts if r.kind == "time" or r.rid not in present or r.rid not in current]
     if shown:
         for r in shown[-MAX_RECEIPTS:]:
             args = json.dumps(r.args, ensure_ascii=False) if r.args else "{}"
-            tag = f" ({L['this']})" if r.rid in current else ""
-            out.append(f"- [{r.status}]{tag} {r.tool}({_flat(args)[:160]}): {cut(r.content)}")
+            tag = f" ({L['this']})" if r.rid in current else (f" ({L['turn'].format(n=r.turn)})" if r.turn else "")
+            if r.kind != "time" and r.rid in present:
+                out.append(f"- [{r.status}]{tag} {r.tool}({_flat(args)[:80]}): {L['above']}")
+            else:
+                out.append(f"- [{r.status}]{tag} {r.tool}({_flat(args)[:160]}): {cut(r.content)}")
         out.append(L["status"])
     elif s.assistant_texts and not receipts:
         out.append(L["notsent"])
