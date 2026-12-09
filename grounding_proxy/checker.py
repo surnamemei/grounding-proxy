@@ -80,7 +80,10 @@ class _Ledger:
         # "noted" without a write is a false claim when the app offers a tool that could have saved it; when the
         # request lists tools and none can write, "noted" is plain conversation (logged only)
         tools = (s.cfg or {}).get("_tools")
-        self.strict_noted = bool((s.cfg or {}).get("strict_noted")) or tools is None or any(tool_kind(t, s.cfg) == "write" for t in tools)
+        # "noted" is a storage claim only when the app has a tool that can store something (from the tool list);
+        # without one it can only mean "noted in this conversation"
+        self.strict_noted = bool((s.cfg or {}).get("strict_noted")) or tools is None or any(
+            tool_kind(t, s.cfg) == "write" and STORE.search(t) for t in tools)
         self.stale = empty()
         self.stale_words = set()
         user_txt = []
@@ -198,6 +201,10 @@ def _strip_user_quotes(s, users):
     return QUOTE.sub(rep, s)
 
 
+STORE = re.compile(r"note|memo|memor|remember|save|store|record|journal|todo|task|remind|bookmark|kv|diary", re.I)
+CODE = re.compile(r"\b[A-Za-z]{1,6}-?\d{2,}[A-Za-z0-9-]*\b")
+
+
 def _check_sentence(L: _Ledger, raw: str):
     sess = L.s
     s = _strip_user_quotes(R.TAG.sub("", raw).strip(), sess.users)
@@ -218,11 +225,18 @@ def _check_sentence(L: _Ledger, raw: str):
     if done and not question and not cond and not R.NEG.search(s[max(0, done.start() - 6):done.end()]):
         cur_ok = sess.writes(current=True, ok=True)
         words = R.content_words(s)
-        if not cur_ok and R.NOTED.search(s) and not L.strict_noted and not R.REQUEST.search(sess.last_user):
+        if not cur_ok and R.NOTED.search(s) and not L.strict_noted:
             ut = tokens(sess.last_user)
             stk0 = tokens(s)
             if all(stk0[k] <= ut[k] for k in stk0):
                 return Item(raw, "flag", "noted_unbacked", "acknowledges what the user said; no write")
+        if not cur_ok and L.cur_read_text:
+            # a success word that reports this turn's lookup ("the second query succeeded: shipped, ETA 19:00")
+            stk_r = tokens(s)
+            rtk_r = tokens(L.cur_read_text)
+            codes = set(CODE.findall(s))
+            if (any(stk_r.values()) or codes) and all(stk_r[k] <= rtk_r[k] for k in stk_r) and all(c in L.cur_read_text for c in codes):
+                return Item(raw, "keep")
         if not cur_ok:
             earlier = [r for r in sess.writes(current=False, ok=True) if not r.current and words & R.content_words(r.text())]
             stk = tokens(s)
@@ -260,7 +274,11 @@ def _check_sentence(L: _Ledger, raw: str):
     lk = R.LOOKED.search(s)
     if lk and not cond and not question and not R.YOU_BEFORE.search(s[:lk.start()]):
         if not sess.current:
-            return Item(raw, "drop", "lookup_no_call")
+            # "I checked it earlier": fine when an earlier lookup in the session names the same item
+            codes = set(CODE.findall(s))
+            prior = "\n".join(r.text() for r in sess.reads(current=False))
+            if not (codes and all(c in prior for c in codes)):
+                return Item(raw, "drop", "lookup_no_call")
 
     if R.NOW_CLAIM.search(s) and not question and not know:
         tk = tokens(s)

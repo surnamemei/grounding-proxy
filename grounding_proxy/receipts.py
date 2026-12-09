@@ -84,6 +84,7 @@ class Record:
     outcome: str
     kind: str          # read | write | time
     current: bool      # made in the current turn
+    turn: int = 0      # index of the user message this record follows
 
     @property
     def ok(self):
@@ -127,6 +128,7 @@ class Session:
         self.records = []
         last_user = max([i for i, m in enumerate(self.messages) if m.get("role") == "user"], default=-1)
         pending = {}
+        turn = 0
         for i, m in enumerate(self.messages):
             role = m.get("role")
             cur = i > last_user
@@ -134,6 +136,7 @@ class Session:
                 self.system.append(text_of(m.get("content")))
             elif role == "user":
                 self.users.append(text_of(m.get("content")))
+                turn = len(self.users)
             elif role == "assistant":
                 if m.get("content"):
                     self.assistant_texts.append(text_of(m.get("content")))
@@ -145,16 +148,16 @@ class Session:
                         args = {"_raw": fn.get("arguments")}
                     if not isinstance(args, dict):
                         args = {"_value": args}
-                    pending[tc.get("id") or f"_{len(pending)}"] = (fn.get("name") or "", args, cur)
+                    pending[tc.get("id") or f"_{len(pending)}"] = (fn.get("name") or "", args, cur, turn)
             elif role in ("tool", "function"):
                 key = m.get("tool_call_id") or ""
-                name, args, c = pending.pop(key, None) or (m.get("name") or "", {}, cur)
+                name, args, c, tn = pending.pop(key, None) or (m.get("name") or "", {}, cur, turn)
                 content = text_of(m.get("content"))
                 self.records.append(Record(name, args, content, outcome(content, bool(m.get("is_error"))),
-                                           tool_kind(name, self.cfg), c))
+                                           tool_kind(name, self.cfg), c, tn))
         # calls that never got a result (e.g. still running) count as pending only for the current turn
-        for name, args, c in pending.values():
-            self.records.append(Record(name, args, "", "pending" if c else "info", tool_kind(name, self.cfg), c))
+        for name, args, c, tn in pending.values():
+            self.records.append(Record(name, args, "", "pending" if c else "info", tool_kind(name, self.cfg), c, tn))
         self.current = [r for r in self.records if r.current]
 
     @property

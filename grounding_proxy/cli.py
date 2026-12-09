@@ -41,15 +41,20 @@ def main(argv=None):
     ap.add_argument("--upstream", required=True, help="upstream base URL, e.g. http://127.0.0.1:11434/v1 (Ollama), http://127.0.0.1:8080/v1 (llama.cpp)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8088)
-    ap.add_argument("--mode", choices=["log", "enforce"], default="log", help="log: never change replies (default); enforce: remove unbacked claims")
+    ap.add_argument("--mode", choices=["log", "enforce"], default="log", help="log: never change anything (default); enforce: add evidence notes, gate tool calls, retry contradicted replies")
     ap.add_argument("--config", help="JSON file: read_tools / write_tools / time_tools lists, lang, strict_noted")
     ap.add_argument("--log", default="grounding-proxy.jsonl", help="JSONL log of findings ('' to disable)")
     ap.add_argument("--no-log-text", action="store_true", help="log rule names only, not reply text")
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--envelope", choices=["auto", "on", "off"], default="auto", help="add the evidence notes to requests (auto: on in enforce mode)")
+    ap.add_argument("--envelope-at", choices=["user", "system"], default="user", help="where to add them (user keeps prompt caches warm)")
+    ap.add_argument("--no-retry", action="store_true", help="enforce mode: never ask the model to retry")
     ap.add_argument("--version", action="version", version=f"grounding-proxy {__version__}")
     a = ap.parse_args(argv)
-    st = Settings(a.upstream, a.mode, _load_cfg(a.config), a.log or None, not a.no_log_text, a.timeout, a.quiet)
+    env = None if a.envelope == "auto" else a.envelope == "on"
+    st = Settings(a.upstream, a.mode, _load_cfg(a.config), a.log or None, not a.no_log_text, a.timeout, a.quiet,
+                  envelope=env, envelope_at=a.envelope_at, retry=not a.no_retry)
     serve(st, a.host, a.port)
     return 0
 

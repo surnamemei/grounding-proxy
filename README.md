@@ -1,90 +1,78 @@
 # Quote or Quiet (grounding-proxy)
 
-Your assistant says "Done, reminder set" — but did it call the tool? **grounding-proxy** sits between your app and any OpenAI-compatible model and lets the assistant say it *did*, *checked* or *knows* something only when a tool receipt in the conversation backs it.
+Your assistant says "Done, reminder set", but did it call the tool? Did it just delete a to-do because you asked what was on the list? **grounding-proxy** sits between your app and any OpenAI-compatible model and keeps the assistant's words and actions tied to what the conversation's tool calls actually show.
 
-- **Zero model, zero dependencies.** Pure Python standard library. Runs on any CPU; it never touches the GPU. Your model stays wherever it is: llama.cpp, Ollama, LM Studio, vLLM, OpenAI, …
-- **No app changes.** Point your app's `base_url` at the proxy. The receipts are the tool calls and tool results that already flow through it.
-- **Shadow mode first.** By default it only logs what it would change. Switch to `enforce` when the log looks right.
+- **Zero model, zero dependencies.** Pure Python standard library, runs on any CPU, never touches the GPU. Your model stays wherever it is: llama.cpp, Ollama, LM Studio, vLLM, OpenAI, …
+- **No app changes.** Point your app's `base_url` at the proxy. It reads the tool calls and tool results that already flow through it.
+- **Shadow mode first.** By default it changes nothing and only logs what it would do.
 
 [中文说明](README.zh.md)
+
+## What it does (enforce mode)
+
+It works at three points, because checking only the final text is the weakest of them:
+
+1. **Before the model answers: evidence notes.** It adds a short block to the request: the current time (or "not given"), values the user corrected, tool results from earlier turns and this turn, and which tools were *not* called this turn. The model answers from that instead of from memory. Your client never sees it.
+2. **When the model calls a tool: a gate.** Calls to tools that change things are checked before your app runs them:
+   - *intent*: deleting, cancelling, sending or paying needs a turn that asks for it. A question about the list is not a request to delete from it.
+   - *duplicate*: the same write already succeeded, or got no clear answer (timeout). Look it up first instead of paying twice.
+   - *provenance*: ids, amounts and dates must come from the user, the system text or earlier tool results. Invented ids and values the user corrected are blocked.
+   - *roles*: "from A to B" binds `from_*` to A and `to_*` to B.
+   - *confirmed*: after "yes" to "transfer $300?", the call must use $300.
+3. **When the model answers: a narrow check.** Only clear contradictions count: "done" with no successful write this turn, "done" after a failed write, "I checked" with no call, a stated time with no clock or the wrong one.
+
+A blocked call or a contradicted reply gets **one retry**: the model sees what the records say and fixes it itself, usually by making the real tool call or by saying plainly what was not done. If a call is still blocked, the reply becomes a confirmation question. Nothing else is cut.
 
 ## Quick start
 
 ```bash
-pip install grounding-proxy        # or: pip install -e .  from a clone
-grounding-proxy --upstream http://127.0.0.1:11434/v1            # Ollama
-grounding-proxy --upstream http://127.0.0.1:8080/v1             # llama.cpp server
-grounding-proxy --upstream https://api.openai.com/v1 --mode enforce
+pip install -e .                                                     # from a clone
+grounding-proxy --upstream http://127.0.0.1:11434/v1                 # Ollama, shadow mode
+grounding-proxy --upstream http://127.0.0.1:8080/v1 --mode enforce   # llama.cpp server
 ```
-
-Then in your app:
 
 ```python
 from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8088/v1", api_key="...")   # the key is forwarded upstream
 ```
 
-Findings go to `grounding-proxy.jsonl` (one line per reply with a finding).
+Findings go to `grounding-proxy.jsonl`. Options: `--envelope on|off|auto`, `--envelope-at user|system` (default `user` keeps the system prompt stable for prompt caches), `--no-retry`, `--config tools.json`, `--no-log-text`.
 
 As a library:
 
 ```python
-from grounding_proxy import check
-report = check(messages, reply, tools=tools)   # OpenAI-style messages incl. this turn's tool calls/results
-print(report.text, report.to_dict())
+from grounding_proxy import check                 # reply check
+from grounding_proxy.gate import Gate             # tool-call gate
+from grounding_proxy.envelope import build        # evidence notes
+blocks = Gate(messages, tools).check_calls(assistant_message["tool_calls"])
 ```
 
-## What it checks
+## Tool contracts
 
-Each sentence of the final reply (the response without tool calls) is checked against the receipts:
-
-| rule | the reply says… | but… |
-|---|---|---|
-| `did_no_record` / `did_failed` | it has done something ("I've added it", "已经设好了") | no write tool succeeded this turn (or it failed) |
-| `did_token` | it has done something at a time / date / number / #id | this turn's receipts hold a different value |
-| `lookup_no_call` | it looked something up / found nothing | no tool was called this turn |
-| `promise_no_record` | "let me check…" | and the turn ends without any call |
-| `now_no_source` / `now_mismatch` | the current time or date | no clock tool and no time in the system prompt, or it is off by more than 5 minutes |
-| `stale` | a value the user corrected earlier in the chat | |
-| `fact_token` | a time / date / number / #id about the tool's items | no receipt, user message or system text holds it |
-| `tool_text` | raw tool-call or system text | |
-
-Logged only, never cut: `unverified_token`, `promise_unbacked`, `noted_unbacked`, `undisclosed_write` (a write succeeded but the reply never mentions it), `failed_lookup_unacknowledged`.
-
-In `enforce` mode only the offending sentences are removed; an untouched reply is returned byte for byte. If nothing is left, the reply becomes a short honest line ("I can't say that for sure right now.").
-
-Questions and offers ("Want me to set it for Saturday?") assert nothing and are never touched. Honest uncertainty ("I'm not sure") always passes.
-
-## Tool names
-
-Tools are sorted by name: `get_/list_/search_/find_/read_…` are lookups, `…time/clock/now` lookups are clocks, everything else may change the world. Override with a JSON config:
+Effects are read from the tool's name (`get_/list_/search_…` = read, `delete/cancel/transfer/pay/refund…` = destructive, `send/email/post…` = external, everything else = write). Override per tool in the schema:
 
 ```json
-{"read_tools": ["weather"], "write_tools": ["remember"], "time_tools": ["now"], "strict_noted": true}
+{"type": "function", "function": {"name": "archive_note", "parameters": {},
+  "x-grounding": {"effect": "destructive", "intent": "confirm", "params": {"note_id": "exact"}}}}
 ```
 
-`grounding-proxy --upstream … --config tools.json`
+`effect`: read | write | destructive | external. `intent`: auto | explicit | confirm. `params`: exact | numeric | temporal | free.
 
-## How well it works
+## How well it works (offline replays)
 
-Measured on 9,312 reviewed turns of multi-turn assistant sessions (Chinese and English; reminders, to-dos, notes, memory, calendar), each turn labelled by blind LLM reviewers:
-
-| answers | wrong answers caught | correct answers changed |
+| test | what it measures | result |
 |---|---|---|
-| raw model, development sessions | 107 / 364 (29%) | 2 / 596 (0.3%) |
-| raw model, held-out sessions (first run, before fixes) | 113 / 371 (30%) | 15 / 589 (2.5%) |
-| raw model, held-out sessions (after generic fixes) | 113 / 371 (30%) | 9 / 589 (1.5%) |
-| assistant already grounded by a session ledger | — | 0 / 7,338 (0%) |
+| tool-call scenarios: superseded amount, swapped accounts, wrong customer, changed after confirm, retry after a lost response | bad calls blocked / valid calls blocked | **50/50** / **0/40** |
+| raw-model assistant sessions, 2,207 write calls (reminders, to-dos, notes; zh/en) | calls blocked | 45 (2%), nearly all real errors: deleting on "what's on my list?", re-adding the previous item instead of the new one, ids that do not exist |
+| grounded-assistant sessions, 3,708 write calls | calls blocked | 16 (0.4%) |
+| raw-model replies, two session sets | wrong replies that trigger a retry / correct replies that trigger one | 182/735 (25%) / 10/1,185 (0.8%) |
+| enterprise ops/support sessions (another domain) | correct replies that trigger a retry | 10/506 (2%) |
 
-It is deliberately conservative: it removes a sentence only when a receipt contradicts it, so most wrong answers that need real understanding pass through. The held-out "changed" cases are mostly replies like "noted" or "I checked" when no tool was called at all, which reviewers accepted.
+The evidence notes need a live model to measure. In earlier experiments with the same design on these sessions, giving the model the evidence cut wrong answers on the ops/support set from 16 to 4 (of about 170), and a pre-execution gate cut wrong actions on the database scenarios from 75% to 0%.
 
-What we learned getting here: a small NLI model deleting "unsupported" sentences in open-domain prose removed more correct sentences than wrong ones; deterministic checks against receipts are what work. Recent work agrees that LLM judges struggle to spot false "done" claims and that receipt checks are the reliable signal (see References).
+**What it does not do.** The reply check catches about a quarter of wrong replies: the ones a record contradicts. Errors that need understanding (a wrong summary, a confident guess about the world) pass through. A false retry costs one extra model call, not a wrong answer. Some numbers above come from sessions the rules were adjusted on; the "changed after confirm" rule was added after seeing that category.
 
-## Limits
-
-- Detection is lexical (Chinese and English patterns). A phrasing outside the patterns is missed, never punished.
-- It checks claims about the tool world (actions, lookups, clock, values). It does not check general knowledge.
-- Streaming in `enforce` mode holds the final round's text until the stream ends (tool-call chunks are never held).
+What we learned getting here: deleting "unsupported" sentences after the fact, by an NLI model or by rules, removed more correct text than wrong text in every test we ran. Grounding before the answer and gating actions before they run is what helped.
 
 ## Development
 

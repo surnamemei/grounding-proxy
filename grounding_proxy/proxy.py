@@ -1,11 +1,12 @@
 """OpenAI-compatible HTTP proxy (standard library only). Point your app's base_url here; requests go to --upstream.
 
-POST /v1/chat/completions (and /chat/completions): the final assistant reply (a response without tool calls) is checked
-against the conversation's receipts. Everything else is passed through unchanged.
-  mode "log"     : the reply is never changed; findings go to the log (shadow mode, the default)
-  mode "enforce" : sentences that contradict the receipts are removed (or the reply is replaced by a short honest line)
-Streaming: in log mode chunks are forwarded as they arrive; in enforce mode the final round's text is held until the
-stream ends, checked, then sent as one chunk (tool-call chunks are never held). Any internal error fails open.
+POST /v1/chat/completions:
+  mode "log"     : nothing is changed; the gate and reply check run and their findings go to the log
+  mode "enforce" : the evidence envelope is added to the request; a gated tool call or a reply that contradicts the
+                   receipts gets one retry with a note; a call still gated becomes a confirmation question
+Streaming: log mode forwards chunks as they arrive. Enforce mode asks upstream without streaming (it may need a
+retry), then sends the final message as a short stream. Every other path is passed through. Any internal error
+fails open (the upstream answer is returned unchanged).
 """
 import json
 import sys
@@ -15,13 +16,14 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .checker import check
+from . import guard
 
 HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "accept-encoding", "upgrade", "proxy-connection"}
 
 
 class Settings:
-    def __init__(self, upstream, mode="log", cfg=None, log_path="grounding-proxy.jsonl", log_text=True, timeout=600, quiet=False):
+    def __init__(self, upstream, mode="log", cfg=None, log_path="grounding-proxy.jsonl", log_text=True, timeout=600,
+                 quiet=False, envelope=None, envelope_at="user", retry=True):
         self.upstream = upstream.rstrip("/")
         self.mode = mode
         self.cfg = cfg or {}
@@ -29,10 +31,12 @@ class Settings:
         self.log_text = log_text
         self.timeout = timeout
         self.quiet = quiet
+        self.envelope = (mode == "enforce") if envelope is None else envelope
+        self.envelope_at = envelope_at
+        self.retry = retry
         self.lock = threading.Lock()
 
     def target(self, path):
-        # the upstream URL usually ends in /v1; avoid doubling it
         if self.upstream.endswith("/v1") and path.startswith("/v1/"):
             path = path[3:]
         return self.upstream + path
@@ -40,20 +44,18 @@ class Settings:
     def log(self, row):
         if not self.log_path:
             return
+        row = dict(ts=time.strftime("%Y-%m-%dT%H:%M:%S"), mode=self.mode, **row)
+        if not self.log_text:
+            row = {k: v for k, v in row.items() if k not in ("reply", "final_reply", "retry_note")}
+            for k in ("retry_rules", "logged"):
+                if k in row.get("findings", {}):
+                    row["findings"][k] = [{"rule": x.get("rule")} for x in row["findings"][k]]
         with self.lock, open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def _report_row(st, rep, body, streamed):
-    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": st.mode, "stream": streamed, "model": body.get("model"),
-           "changed_in_enforce": rep.changed, "violations": [{"rule": i.rule, "detail": i.detail, **({"text": i.text.strip()} if st.log_text else {})}
-                                                       for i in rep.items if i.action == "drop"] + rep.reply_level,
-           "logged": rep.logged if st.log_text else [{"rule": x["rule"]} for x in rep.logged]}
-    if st.log_text:
-        row["reply"] = rep.original
-        if rep.changed:
-            row["enforced_reply"] = rep.text
-    return row
+def _msg(j):
+    return ((j.get("choices") or [{}])[0].get("message")) or {}
 
 
 def make_handler(st: Settings):
@@ -64,17 +66,29 @@ def make_handler(st: Settings):
             if not st.quiet:
                 sys.stderr.write("[grounding-proxy] " + (fmt % args) + "\n")
 
-        def _headers_out(self):
+        def _hdrs(self):
             return {k: v for k, v in self.headers.items() if k.lower() not in HOP}
 
-        def _forward_raw(self, method, data=None):
-            req = urllib.request.Request(st.target(self.path), data=data, method=method, headers=self._headers_out())
+        def _up(self, body_bytes, method="POST"):
+            req = urllib.request.Request(st.target(self.path), data=body_bytes, method=method, headers=self._hdrs())
             try:
-                resp = urllib.request.urlopen(req, timeout=st.timeout)
+                return urllib.request.urlopen(req, timeout=st.timeout)
             except urllib.error.HTTPError as e:
-                resp = e
+                return e
+
+        def _send(self, status, data, ctype="application/json", extra=None):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _forward_raw(self, method, data=None):
+            resp = self._up(data, method)
             body = resp.read()
-            self.send_response(resp.status if hasattr(resp, "status") else resp.code)
+            self.send_response(getattr(resp, "status", None) or resp.code)
             for k, v in resp.headers.items():
                 if k.lower() not in HOP:
                     self.send_header(k, v)
@@ -97,128 +111,141 @@ def make_handler(st: Settings):
                 body = json.loads(data or b"{}")
             except Exception:
                 return self._forward_raw("POST", data)
+            if st.mode == "enforce":
+                return self._enforce(body, data)
             if body.get("stream"):
-                return self._stream(body, data)
-            req = urllib.request.Request(st.target(self.path), data=data, method="POST", headers=self._headers_out())
-            try:
-                resp = urllib.request.urlopen(req, timeout=st.timeout)
-                status = resp.status
-            except urllib.error.HTTPError as e:
-                resp, status = e, e.code
+                return self._log_stream(body, data)
+            resp = self._up(data)
             raw = resp.read()
-            out = raw
-            changed = False
+            status = getattr(resp, "status", None) or resp.code
             if status == 200:
                 try:
-                    j = json.loads(raw)
-                    msg = (j.get("choices") or [{}])[0].get("message") or {}
-                    if msg.get("content") and not msg.get("tool_calls"):
-                        rep = check(body.get("messages") or [], msg["content"], st.cfg, body.get("tools"))
-                        if rep.violations or rep.logged:
-                            st.log(_report_row(st, rep, body, False))
-                        if st.mode == "enforce" and rep.changed:
-                            msg["content"] = rep.text
-                            changed = True
-                            out = json.dumps(j, ensure_ascii=False).encode("utf-8")
-                except Exception as e:      # fail open
-                    st.log({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "error": repr(e)})
-                    out = raw
-            self.send_response(status)
-            ct = resp.headers.get("Content-Type") or "application/json"
-            self.send_header("Content-Type", ct)
-            if changed:
-                self.send_header("X-Grounding-Proxy", "changed")
-            self.send_header("Content-Length", str(len(out)))
-            self.end_headers()
-            self.wfile.write(out)
+                    msg = _msg(json.loads(raw))
+                    f, note = guard.review(body, msg, st.cfg)
+                    if note or f["logged"]:
+                        st.log({"model": body.get("model"), "findings": f, "would_retry": bool(note), "reply": msg.get("content")})
+                except Exception as e:
+                    st.log({"error": repr(e)})
+            self._send(status, raw, resp.headers.get("Content-Type") or "application/json")
 
-        def _stream(self, body, data):
-            req = urllib.request.Request(st.target(self.path), data=data, method="POST", headers=self._headers_out())
+        # ---- enforce ------------------------------------------------------------------------------------------
+        def _call(self, body):
+            resp = self._up(json.dumps(dict(body, stream=False), ensure_ascii=False).encode("utf-8"))
+            return (getattr(resp, "status", None) or resp.code), resp.read(), resp
+
+        def _enforce(self, body, data):
+            stream = bool(body.get("stream"))
             try:
-                resp = urllib.request.urlopen(req, timeout=st.timeout)
-            except urllib.error.HTTPError as e:
-                raw = e.read()
-                self.send_response(e.code)
-                self.send_header("Content-Type", e.headers.get("Content-Type") or "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-                return
+                sent = guard.with_envelope(body, st.cfg, st.envelope_at) if st.envelope else body
+                status, raw, resp = self._call(sent)
+                if status != 200:
+                    return self._send(status, raw, resp.headers.get("Content-Type") or "application/json")
+                j = json.loads(raw)
+                msg = _msg(j)
+                f, note = guard.review(body, msg, st.cfg)
+                row = {"model": body.get("model"), "findings": f, "reply": msg.get("content")}
+                final = msg
+                if note and st.retry:
+                    row["retry_note"] = note
+                    s2, raw2, _ = self._call(guard.retry_body(sent, msg, note))
+                    if s2 == 200:
+                        j2 = json.loads(raw2)
+                        m2 = _msg(j2)
+                        f2, _note2 = guard.review(body, m2, st.cfg)
+                        row["after_retry"] = f2
+                        if m2.get("tool_calls") and f2["blocked_calls"]:
+                            m2 = {"role": "assistant", "content": guard.ask_instead(body, f2)}
+                        final, j = m2, j2
+                    elif f["blocked_calls"]:
+                        final = {"role": "assistant", "content": guard.ask_instead(body, f)}
+                elif note and f["blocked_calls"]:
+                    final = {"role": "assistant", "content": guard.ask_instead(body, f)}
+                if final is not msg or note or f["logged"]:
+                    row["final_reply"] = final.get("content")
+                    st.log(row)
+                ch = dict((j.get("choices") or [{}])[0])
+                ch["message"] = final
+                ch["finish_reason"] = "tool_calls" if final.get("tool_calls") else "stop"
+                j["choices"] = [ch]
+                if stream:
+                    return self._emit_stream(j)
+                return self._send(200, json.dumps(j, ensure_ascii=False).encode("utf-8"), extra={"X-Grounding-Proxy": "checked"})
+            except Exception as e:      # fail open: plain pass-through
+                st.log({"error": repr(e)})
+                if stream:
+                    return self._log_stream(body, data, check=False)
+                return self._forward_raw("POST", data)
+
+        def _emit_stream(self, j):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            enforce = st.mode == "enforce"
-            text, has_tools, held, last = [], False, [], None
+            m = j["choices"][0]["message"]
+            base = {"id": j.get("id", "chatcmpl-gp"), "object": "chat.completion.chunk", "created": j.get("created", int(time.time())), "model": j.get("model")}
 
-            def send(line):
-                self.wfile.write(line)
-                self.wfile.flush()
+            def out(delta, fin=None):
+                c = dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": fin}])
+                self.wfile.write(b"data: " + json.dumps(c, ensure_ascii=False).encode("utf-8") + b"\n\n")
 
+            out({"role": "assistant"})
+            if m.get("content"):
+                out({"content": m["content"]})
+            for i, tc in enumerate(m.get("tool_calls") or []):
+                out({"tool_calls": [dict(tc, index=i)]})
+            out({}, "tool_calls" if m.get("tool_calls") else "stop")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        # ---- log mode streaming (tee) ---------------------------------------------------------------------------
+        def _log_stream(self, body, data, check=True):
+            resp = self._up(data)
+            status = getattr(resp, "status", None) or resp.code
+            if status != 200:
+                return self._send(status, resp.read(), resp.headers.get("Content-Type") or "application/json")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            text, calls = [], {}
             try:
                 while True:
                     line = resp.readline()
                     if not line:
                         break
+                    self.wfile.write(line)
+                    self.wfile.flush()
                     s = line.strip()
-                    if not s.startswith(b"data:"):
-                        if not enforce or not held:
-                            send(line)
+                    if not s.startswith(b"data:") or s[5:].strip() == b"[DONE]":
                         continue
-                    payload = s[5:].strip()
-                    if payload == b"[DONE]":
-                        break
                     try:
-                        ch = json.loads(payload)
+                        d = ((json.loads(s[5:]).get("choices") or [{}])[0].get("delta")) or {}
                     except Exception:
-                        send(line)
                         continue
-                    last = ch
-                    delta = ((ch.get("choices") or [{}])[0].get("delta") or {})
-                    fin = (ch.get("choices") or [{}])[0].get("finish_reason")
-                    if delta.get("tool_calls"):
-                        has_tools = True
-                    if delta.get("content"):
-                        text.append(delta["content"])
-                    if not enforce:
-                        send(line + (b"" if line.endswith(b"\n\n") else b"\n"))
-                        continue
-                    # enforce: hold content and the finish chunk; pass everything else (role, tool calls) at once
-                    if delta.get("content") or fin:
-                        held.append(ch)
-                    else:
-                        send(b"data: " + json.dumps(ch, ensure_ascii=False).encode("utf-8") + b"\n\n")
-                full = "".join(text)
-                final = full
-                if full and not has_tools:
-                    try:
-                        rep = check(body.get("messages") or [], full, st.cfg, body.get("tools"))
-                        if rep.violations or rep.logged:
-                            st.log(_report_row(st, rep, body, True))
-                        if enforce and rep.changed:
-                            final = rep.text
-                    except Exception as e:
-                        st.log({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "error": repr(e)})
-                if enforce:
-                    tmpl = dict(last or {"object": "chat.completion.chunk"})
-                    if final:
-                        c = dict(tmpl, choices=[{"index": 0, "delta": {"content": final}, "finish_reason": None}])
-                        send(b"data: " + json.dumps(c, ensure_ascii=False).encode("utf-8") + b"\n\n")
-                    fins = [h for h in held if (h.get("choices") or [{}])[0].get("finish_reason")]
-                    for h in fins:
-                        h = dict(h)
-                        h["choices"] = [dict(h["choices"][0], delta={})]
-                        send(b"data: " + json.dumps(h, ensure_ascii=False).encode("utf-8") + b"\n\n")
-                send(b"data: [DONE]\n\n")
+                    if d.get("content"):
+                        text.append(d["content"])
+                    for tc in d.get("tool_calls") or []:
+                        c = calls.setdefault(tc.get("index", 0), {"id": tc.get("id"), "type": "function", "function": {"name": "", "arguments": ""}})
+                        fn = tc.get("function") or {}
+                        c["function"]["name"] += fn.get("name") or ""
+                        c["function"]["arguments"] += fn.get("arguments") or ""
             except (BrokenPipeError, ConnectionResetError):
-                pass
+                return
+            if check:
+                try:
+                    msg = {"role": "assistant", "content": "".join(text), "tool_calls": [calls[k] for k in sorted(calls)] or None}
+                    f, note = guard.review(body, msg, st.cfg)
+                    if note or f["logged"]:
+                        st.log({"model": body.get("model"), "stream": True, "findings": f, "would_retry": bool(note), "reply": msg["content"]})
+                except Exception as e:
+                    st.log({"error": repr(e)})
 
     return Handler
 
 
 def serve(st: Settings, host="127.0.0.1", port=8088):
     httpd = ThreadingHTTPServer((host, port), make_handler(st))
-    sys.stderr.write(f"[grounding-proxy] listening on http://{host}:{port}/v1  ->  {st.upstream}  (mode: {st.mode}, log: {st.log_path or 'off'})\n")
+    sys.stderr.write(f"[grounding-proxy] http://{host}:{port}/v1 -> {st.upstream} (mode {st.mode}, envelope {'on' if st.envelope else 'off'}, log {st.log_path or 'off'})\n")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -1,4 +1,4 @@
-"""End to end: a fake OpenAI-compatible upstream, the proxy in front of it, a client posting through the proxy."""
+"""End to end: a scripted fake upstream, the proxy in front of it, a client posting through the proxy."""
 import json
 import os
 import tempfile
@@ -9,47 +9,58 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from grounding_proxy.proxy import Settings, make_handler
 
-REPLY = "Done! I've set a reminder to call mom at 3pm."
+CLAIM = "Done! I've set a reminder to call mom at 3pm."
+SEEN = []
+
+
+def reply_for(req):
+    """first answer: a false done-claim; after a grounding note: a real tool call"""
+    last = req["messages"][-1].get("content") or ""
+    if "[Grounding check]" in last:
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "set_reminder", "arguments": "{\"text\": \"call mom\", \"at\": \"15:00\"}"}}]}
+    return {"role": "assistant", "content": CLAIM}
 
 
 class FakeUpstream(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def do_GET(self):
-        body = json.dumps({"data": [{"id": "fake"}]}).encode()
+    def _json(self, obj):
+        body = json.dumps(obj).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def do_GET(self):
+        self._json({"data": [{"id": "fake"}]})
+
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        SEEN.append(req)
+        msg = reply_for(req)
         if req.get("stream"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             base = {"id": "x", "object": "chat.completion.chunk", "model": "fake"}
-            parts = [{"role": "assistant"}] + [{"content": w} for w in ["Done! ", "I've set a ", "reminder to call mom at 3pm."]]
-            for d in parts:
+            for d in [{"role": "assistant"}] + [{"content": w} for w in ["Done! ", "I've set a ", "reminder to call mom at 3pm."]]:
                 self.wfile.write(b"data: " + json.dumps(dict(base, choices=[{"index": 0, "delta": d, "finish_reason": None}])).encode() + b"\n\n")
             self.wfile.write(b"data: " + json.dumps(dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])).encode() + b"\n\n")
             self.wfile.write(b"data: [DONE]\n\n")
             return
-        body = json.dumps({"id": "x", "object": "chat.completion", "model": "fake",
-                           "choices": [{"index": 0, "message": {"role": "assistant", "content": REPLY}, "finish_reason": "stop"}]}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._json({"id": "x", "object": "chat.completion", "model": "fake", "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}]})
 
 
 def start(handler):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
+
+
+TOOLS = [{"type": "function", "function": {"name": "set_reminder", "parameters": {"type": "object", "properties": {"text": {}, "at": {}}}}}]
 
 
 class ProxyTest(unittest.TestCase):
@@ -72,39 +83,41 @@ class ProxyTest(unittest.TestCase):
 
     def post(self, mode, stream=False):
         srv, _ = self.proxies[mode]
-        body = {"model": "fake", "stream": stream, "messages": [{"role": "user", "content": "Remind me to call mom at 3pm."}]}
+        body = {"model": "fake", "stream": stream, "tools": TOOLS,
+                "messages": [{"role": "user", "content": "Remind me to call mom at 3pm."}]}
         req = urllib.request.Request(f"http://127.0.0.1:{srv.server_port}/v1/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         return urllib.request.urlopen(req, timeout=10).read().decode()
 
     def test_log_mode_never_changes(self):
+        SEEN.clear()
         out = json.loads(self.post("log"))
-        self.assertEqual(out["choices"][0]["message"]["content"], REPLY)
+        self.assertEqual(out["choices"][0]["message"]["content"], CLAIM)
+        self.assertEqual(len(SEEN), 1)
+        self.assertNotIn("Grounding notes", SEEN[0]["messages"][-1]["content"])
         with open(self.proxies["log"][1].log_path, encoding="utf-8") as f:
             rows = [json.loads(l) for l in f]
-        self.assertTrue(any(v["rule"] == "did_no_record" for r in rows for v in r["violations"]))
+        self.assertTrue(any(r.get("would_retry") for r in rows))
 
-    def test_enforce_mode_fixes(self):
+    def test_enforce_retries_into_a_real_call(self):
+        SEEN.clear()
         out = json.loads(self.post("enforce"))
-        self.assertEqual(out["choices"][0]["message"]["content"], "I can't say that for sure right now.")
-
-    def _stream_text(self, raw):
-        text = ""
-        for line in raw.splitlines():
-            if line.startswith("data: ") and line[6:] != "[DONE]":
-                d = json.loads(line[6:])["choices"][0]["delta"]
-                text += d.get("content") or ""
-        return text
+        m = out["choices"][0]["message"]
+        self.assertEqual(m["tool_calls"][0]["function"]["name"], "set_reminder")
+        self.assertEqual(out["choices"][0]["finish_reason"], "tool_calls")
+        self.assertEqual(len(SEEN), 2)
+        self.assertIn("Grounding notes", SEEN[0]["messages"][-1]["content"])
 
     def test_stream_log_passes_through(self):
         raw = self.post("log", stream=True)
-        self.assertEqual(self._stream_text(raw), REPLY)
-        self.assertTrue(raw.rstrip().endswith("data: [DONE]"))
+        text = "".join((json.loads(l[6:])["choices"][0]["delta"].get("content") or "") for l in raw.splitlines()
+                       if l.startswith("data: ") and l[6:] != "[DONE]")
+        self.assertEqual(text, CLAIM)
 
-    def test_stream_enforce_fixes(self):
+    def test_stream_enforce_emits_final(self):
         raw = self.post("enforce", stream=True)
-        self.assertEqual(self._stream_text(raw), "I can't say that for sure right now.")
-        self.assertIn('"finish_reason": "stop"', raw)
+        self.assertIn("set_reminder", raw)
+        self.assertTrue(raw.rstrip().endswith("data: [DONE]"))
 
     def test_other_paths_pass_through(self):
         srv, _ = self.proxies["log"]
