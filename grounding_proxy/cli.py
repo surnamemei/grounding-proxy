@@ -1,0 +1,58 @@
+"""grounding-proxy command line.
+
+  grounding-proxy --upstream http://127.0.0.1:11434/v1                 # serve (log mode)
+  grounding-proxy --upstream https://api.openai.com/v1 --mode enforce  # serve and fix replies
+  grounding-proxy check conversation.json                              # check one saved conversation
+"""
+import argparse
+import json
+import sys
+
+from . import __version__
+from .checker import check
+from .proxy import Settings, serve
+
+
+def _load_cfg(path):
+    if not path:
+        return {}
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    for k in ("read_tools", "write_tools", "time_tools"):
+        if k in cfg:
+            cfg[k] = {str(x).lower() for x in cfg[k]}
+    return cfg
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "check":
+        ap = argparse.ArgumentParser(prog="grounding-proxy check", description="Check a saved conversation: JSON with 'messages' and 'reply' (and optional 'tools').")
+        ap.add_argument("file")
+        ap.add_argument("--config")
+        a = ap.parse_args(argv[1:])
+        with open(a.file, encoding="utf-8") as f:
+            d = json.load(f)
+        rep = check(d.get("messages") or [], d.get("reply") or "", _load_cfg(a.config), d.get("tools"))
+        print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
+        return 1 if rep.violations else 0
+
+    ap = argparse.ArgumentParser(prog="grounding-proxy", description="Quote or Quiet: an OpenAI-compatible proxy that checks the assistant's claims against tool receipts.")
+    ap.add_argument("--upstream", required=True, help="upstream base URL, e.g. http://127.0.0.1:11434/v1 (Ollama), http://127.0.0.1:8080/v1 (llama.cpp)")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8088)
+    ap.add_argument("--mode", choices=["log", "enforce"], default="log", help="log: never change replies (default); enforce: remove unbacked claims")
+    ap.add_argument("--config", help="JSON file: read_tools / write_tools / time_tools lists, lang, strict_noted")
+    ap.add_argument("--log", default="grounding-proxy.jsonl", help="JSONL log of findings ('' to disable)")
+    ap.add_argument("--no-log-text", action="store_true", help="log rule names only, not reply text")
+    ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--version", action="version", version=f"grounding-proxy {__version__}")
+    a = ap.parse_args(argv)
+    st = Settings(a.upstream, a.mode, _load_cfg(a.config), a.log or None, not a.no_log_text, a.timeout, a.quiet)
+    serve(st, a.host, a.port)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "grounding-proxy"
+version = "0.1.0"
+description = "Quote or Quiet: an OpenAI-compatible proxy that lets an assistant say it did, checked or knows something only when a tool receipt backs it"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["llm", "agents", "hallucination", "tool-use", "proxy", "openai", "ollama", "llama.cpp"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+]
+
+[project.scripts]
+grounding-proxy = "grounding_proxy.cli:main"
+
+[tool.setuptools]
+packages = ["grounding_proxy"]

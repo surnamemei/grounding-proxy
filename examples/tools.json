@@ -1,0 +1,6 @@
+{
+  "read_tools": ["weather", "inbox"],
+  "write_tools": ["remember"],
+  "time_tools": ["now"],
+  "strict_noted": true
+}
