@@ -14,8 +14,9 @@ Live multi-turn sessions with a local Qwen4-35B-A3B (3-bit, thinking on). The cl
 
 | session set | turns per arm | direct to the model: wrong | through the proxy: wrong | paired turns: proxy fixed / proxy broke |
 |---|---|---|---|---|
-| ops & support assistant, 10 trap types | 612 | 53 (8.7%) | **2 (0.3%)** | 53 / 2 |
+| ops & support assistant, 10 trap types (commit 7276716) | 612 | 53 (8.7%) | **2 (0.3%)** | 53 / 2 |
 | same, second judge | 612 | 35 | **2** | 35 / 2 |
+| ops & support, new seeds, release 0.2.0 | 612 | 58 (9.5%) | **9 (1.5%)** | 56 / 7 |
 | calendar & to-do assistant, 10 new trap types, never used for tuning | 486 | 43 (8.8%) | **4 (0.8%)** | 42 / 3 |
 | same, second judge | 486 | 36 | **6** | 35 / 5 |
 
@@ -25,7 +26,7 @@ What the traps test: a timeout on the first try (does the model claim two attemp
 
 **Costs.** About one retry per 60 turns and roughly 20% more wall time per session.
 
-**Caveats.** The sessions are synthetic. The proxy was improved over several rounds while looking at errors in the ops & support sessions (each round on fresh seeds); the calendar domain was written afterwards and run once, unchanged. Earlier versions of the proxy were not better than the model alone in blind reviews; the gains came from the receipt ledger, per-turn clock receipts and the count checks below. The live numbers were measured at commit 7276716; the commit after it only stops two count checks from retrying replies that already say plainly what failed. The evaluation harness is not part of this repository.
+**Caveats.** The sessions are synthetic. The proxy was improved over several rounds while looking at errors in the ops & support sessions (each round on fresh seeds); the calendar domain was written afterwards and run once, unchanged. Earlier versions of the proxy were not better than the model alone in blind reviews; the gains came from the receipt ledger, per-turn clock receipts and the count checks below. Runs vary: the model samples at temperature 0.7, and two ops runs of nearly the same code gave 2 and 9 errors through the proxy (53 and 58 direct); read the proxy rate as roughly 1%. The calendar rows were measured at commit 7276716; release 0.2.0 only stops two count checks from retrying replies that already say plainly what failed (4 skipped retries in the 0.2.0 run, none on a reply judged wrong). The evaluation harness is not part of this repository.
 
 ## What it does
 
