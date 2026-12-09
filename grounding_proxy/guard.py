@@ -109,10 +109,15 @@ HWHY_ZH = {"no record": "没有任何记录"}
 HWHY_EN = {"no record": "has no record"}
 
 
-NOT_DONE = re.compile(r"fail|did ?n[o']t|not (?:been )?(?:created|done|go(?:ne)? through|succeed|complete)|was not|wasn't|no ticket|timed? ?out|503|"
-                      r"失败|没有(?:成功|创建|建成|完成|生效)|未(?:成功|创建|完成|生效)|没建|超时|不明", re.I)
-RETRIED = re.compile(r"both|twice|two attempts|second (?:attempt|try)|again|retried|retry (?:also|failed)|tried (?:it )?(?:once more|again)|"
-                     r"两次|再次|又失败|重试(?:后|了|也)|再试(?:了|一次也)", re.I)
+# the reply says plainly that it was not done / could not be checked (offline: honest pet replies such as "提醒没设上"
+# and "笔记刚才没查成" were retried before these forms were added)
+NOT_DONE = re.compile(r"fail|did ?n[o']t|not (?:been )?(?:created|done|set|added|go(?:ne)? through|succeed|complete)|was not|wasn't|"
+                      r"couldn'?t|could not|can'?t|cannot|unable|unavailable|no ticket|timed? ?out|503|"
+                      r"失败|没有?(?:成功|创建|建成|完成|生效|设上|设成|加上|取消成|查成|查到|查动|能)|未(?:成功|创建|完成|生效)|"
+                      r"没(?:设|建|加|取消|改|删|查)(?:上|成|好|掉|动)|查不了|连不上|没响应|不可用|超时|不明", re.I)
+# a claim of attempts beyond the one the receipts show; an offer to try again ("要我再试一次吗", "try again?") is not one
+RETRIED = re.compile(r"both|twice|two attempts|second (?:attempt|try)|(?:failed|tried) (?:it )?again|again (?:failed|returned)|retried|"
+                     r"retry (?:also|failed)|tried (?:it )?once more|两次|再次(?:失败|尝试)|又(?:失败|试)|重试(?:后|了|也)|再试(?:了|一次也)", re.I)
 
 
 def review(body, msg, cfg=None, ledger_state=None, declared=False):
@@ -169,7 +174,9 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
         if cur and cur[-1].kind == "read" and cur[-1].status == "FAILED":
             last = cur[-1]
             tries = sum(1 for r in cur if r.tool == last.tool and r.args == last.args)
-            if tries == 1:
+            if tries == 1 and NOT_DONE.search(text) and not RETRIED.search(text):
+                f["logged"].append({"rule": "failed_once", "text": "reply says it could not check; no retry"})
+            elif tries == 1:
                 hits.append(type("X", (), {"rule": "failed_once", "text": last.tool})())
         # same for an action: it failed or got no clear answer, was tried once, and nothing later in the turn did it
         # (live runs: one 503 on create_ticket, then "both attempts failed")

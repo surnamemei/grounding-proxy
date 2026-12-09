@@ -8,20 +8,58 @@ Your assistant says "Done, reminder set", but did it call the tool? Did it just 
 
 [中文说明](README.zh.md)
 
-## What it does (enforce mode)
+## Results
+
+Live multi-turn sessions with a local Qwen4-35B-A3B (3-bit, thinking on). The client resends only the user and assistant text of earlier turns, as many apps do. Each session set is freshly generated from a new random seed; every turn is judged by two local judge models of different families.
+
+| session set | turns per arm | direct to the model: wrong | through the proxy: wrong | paired turns: proxy fixed / proxy broke |
+|---|---|---|---|---|
+| ops & support assistant, 10 trap types | 612 | 53 (8.7%) | **2 (0.3%)** | 53 / 2 |
+| same, second judge | 612 | 35 | **2** | 35 / 2 |
+| calendar & to-do assistant, 10 new trap types, never used for tuning | 486 | 43 (8.8%) | **4 (0.8%)** | 42 / 3 |
+| same, second judge | 486 | 36 | **6** | 35 / 5 |
+
+What the traps test: a timeout on the first try (does the model claim two attempts, or report the failure after a retry succeeded?), two writes in one turn with one failing, an action no tool can do (send a message, close a ticket), a lookup no tool can do (weather, another system), a policy the user updated mid-conversation, a value the user said earlier, a false premise ("the ticket you created earlier"), a conflicting calendar slot, "tomorrow at 3 pm", and "how long until my next event" asked twice as time passes. The largest drops: claimed lookups with no tool (17 → 0 of 54), wrong times (10 → 0), updated policies stated with the old value (14 → 0), and to-dos reported as added after a failure (13 → 0).
+
+**How far to trust the judges.** On 1,056 earlier sheets labelled by external blind reviewers (AI models of another family; no proxy text on the sheets), the first judge agreed with kappa 0.86 (precision 0.92, recall 0.83) and the second with kappa 0.65 (precision 0.88, recall 0.56). Both are on the lenient side, so absolute error rates are lower bounds; the comparison between arms is what they measure well. A 60-sheet blind spot check agreed with the first judge on 53 sheets; every disagreement was the judge flagging a reply the reviewer accepted.
+
+**Costs.** About one retry per 60 turns and roughly 20% more wall time per session.
+
+**Caveats.** The sessions are synthetic. The proxy was improved over several rounds while looking at errors in the ops & support sessions (each round on fresh seeds); the calendar domain was written afterwards and run once, unchanged. Earlier versions of the proxy were not better than the model alone in blind reviews; the gains came from the receipt ledger, per-turn clock receipts and the count checks below. The live numbers were measured at commit 7276716; the commit after it only stops two count checks from retrying replies that already say plainly what failed. The evaluation harness is not part of this repository.
+
+## What it does
 
 It works at three points, because checking only the final text is the weakest of them:
 
-1. **Before the model answers: evidence notes.** It adds a short block to the request: the current time (or "not given"), values the user corrected, tool results from earlier turns and this turn, and which tools were *not* called this turn. The model answers from that instead of from memory. Your client never sees it.
+1. **Before the model answers: evidence notes.** It adds a short block to the last user message: the current time with its weekday, updates and corrections the user gave in this conversation, the tool receipts of earlier turns with the turn they happened in, the clock at each turn, and which tools were *not* called this turn. Every tool result in the request is prefixed with a named status: OK, FAILED, EMPTY (ran, found nothing) or UNKNOWN (an action with no clear answer). A call the messages already show in this turn is not listed again, so one call never reads as two. Your client never sees the block.
 2. **When the model calls a tool: a gate.** Calls to tools that change things are checked before your app runs them:
    - *intent*: deleting, cancelling, sending or paying needs a turn that asks for it. A question about the list is not a request to delete from it.
-   - *duplicate*: the same write already succeeded, or got no clear answer (timeout). Look it up first instead of paying twice.
+   - *duplicate*: the same write already succeeded, or got no clear answer (timeout). Look it up first instead of paying twice; once a later lookup has checked it, or the user asks to retry, the call passes.
    - *provenance*: ids, amounts and dates must come from the user, the system text or earlier tool results. Invented ids and values the user corrected are blocked.
    - *roles*: "from A to B" binds `from_*` to A and `to_*` to B.
    - *confirmed*: after "yes" to "transfer $300?", the call must use $300.
-3. **When the model answers: a narrow check.** Only clear contradictions count: "done" with no successful write this turn, "done" after a failed write, "I checked" with no call, a stated time with no clock or the wrong one.
+3. **When the model answers: a narrow check.** Only clear contradictions count: "done" with no successful write this turn, "done" after a failed write, "I checked" with no call, a stated time with no clock or the wrong one. Two checks look only at counts, not wording: the turn ends right after a lookup or an action that failed and was tried once, and the reply neither says so plainly nor stays within that one attempt.
 
-A blocked call or a contradicted reply gets **one retry**: the model sees what the records say and fixes it itself, usually by making the real tool call or by saying plainly what was not done. If a call is still blocked, the reply becomes a confirmation question. Nothing else is cut.
+A blocked call or a contradicted reply gets **one retry**: the model sees what the records say and fixes it itself, usually by making the real tool call or by saying plainly what was not done. If a call is still blocked, the reply becomes a confirmation question; an empty retry keeps the first answer. Nothing else is cut.
+
+### Receipt ledger
+
+Many apps resend only the text of earlier turns, so the model cannot see its own earlier tool work and starts to doubt or deny it ("I have no record of creating that ticket"). The proxy has seen every round, so it keeps the receipts per conversation and gives them back in the evidence notes.
+
+- A conversation is found by its user and assistant text so far (text that comes with a tool call is left out, since clients usually keep only the final reply).
+- Send `X-Grounding-Session: <id>` to name the conversation yourself, e.g. when your app summarizes old turns.
+- A history whose oldest turns were cut is still found by its last 6 text turns; turn numbers continue.
+- In memory by default. `--ledger-file ledger.db` keeps it in SQLite across restarts; `--ledger-ttl-days` (default 30) deletes old entries. The file holds tool arguments and results: keep it private.
+
+## Modes
+
+| mode | evidence notes | tool-call gate | reply retry | streaming |
+|---|---|---|---|---|
+| `log` (default) | no | logged only | logged only | passed through |
+| `gate` | yes | yes | logged only | text streams as it arrives; only tool calls are held until the gate has looked |
+| `enforce` | yes | yes | yes, once | the reply is checked first, then sent as a short stream |
+
+`gate` is for live chat where the first-token delay matters: it keeps the evidence notes, which do most of the work, and stops harmful calls.
 
 ## Quick start
 
@@ -29,6 +67,7 @@ A blocked call or a contradicted reply gets **one retry**: the model sees what t
 pip install -e .                                                     # from a clone
 grounding-proxy --upstream http://127.0.0.1:11434/v1                 # Ollama, shadow mode
 grounding-proxy --upstream http://127.0.0.1:8080/v1 --mode enforce   # llama.cpp server
+grounding-proxy --upstream http://127.0.0.1:8080/v1 --mode gate --ledger-file ledger.db
 ```
 
 ```python
@@ -36,7 +75,7 @@ from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8088/v1", api_key="...")   # the key is forwarded upstream
 ```
 
-Findings go to `grounding-proxy.jsonl`. Options: `--envelope on|off|auto`, `--envelope-at user|system` (default `user` keeps the system prompt stable for prompt caches), `--no-retry`, `--config tools.json`, `--no-log-text`.
+Findings go to `grounding-proxy.jsonl`. Options: `--envelope on|off|auto`, `--envelope-at user|system` (default `user` keeps the system prompt stable for prompt caches), `--no-retry`, `--config tools.json`, `--no-log-text`, `--ledger-file`, `--ledger-ttl-days`.
 
 As a library:
 
@@ -44,6 +83,7 @@ As a library:
 from grounding_proxy import check                 # reply check
 from grounding_proxy.gate import Gate             # tool-call gate
 from grounding_proxy.envelope import build        # evidence notes
+from grounding_proxy.ledger import Ledger         # receipt ledger
 blocks = Gate(messages, tools).check_calls(assistant_message["tool_calls"])
 ```
 
@@ -58,21 +98,20 @@ Effects are read from the tool's name (`get_/list_/search_…` = read, `delete/c
 
 `effect`: read | write | destructive | external. `intent`: auto | explicit | confirm. `params`: exact | numeric | temporal | free.
 
-## How well it works (offline replays)
+## Offline replays (rules only, no model)
 
 | test | what it measures | result |
 |---|---|---|
 | tool-call scenarios: superseded amount, swapped accounts, wrong customer, changed after confirm, retry after a lost response | bad calls blocked / valid calls blocked | **50/50** / **0/40** |
-| raw-model assistant sessions, 2,207 write calls (reminders, to-dos, notes; zh/en) | calls blocked | 45 (2%), nearly all real errors: deleting on "what's on my list?", re-adding the previous item instead of the new one, ids that do not exist |
-| grounded-assistant sessions, 3,708 write calls | calls blocked | 16 (0.4%) |
-| raw-model replies, two session sets | wrong replies that trigger a retry / correct replies that trigger one | 182/735 (25%) / 10/1,185 (0.8%) |
-| enterprise ops/support sessions (another domain) | correct replies that trigger a retry | 10/506 (2%) |
+| raw-model assistant sessions, 1,089 write calls (reminders, to-dos, notes; zh/en) | calls blocked | 21 (1.9%), nearly all real errors: deleting on "what's on my list?", re-adding the previous item, ids that do not exist |
+| grounded-assistant sessions, 2,252 write calls | calls blocked | 11 (0.5%) |
+| raw-model replies | wrong replies that trigger a retry / correct replies that trigger one | 85/364 (23%) / 1/596 (0.2%) |
+| grounded-assistant replies | correct replies that trigger a retry | 0/5,423 |
+| ops & support replies | correct replies that trigger a retry | 5/506 (1%) |
 
-The evidence notes need a live model to measure. In earlier experiments with the same design on these sessions, giving the model the evidence cut wrong answers on the ops/support set from 16 to 4 (of about 170), and a pre-execution gate cut wrong actions on the database scenarios from 75% to 0%.
+**What it does not do.** The reply check catches about a quarter of wrong replies on its own: the ones a record contradicts. Most of the live gains come from the evidence notes and the ledger, before the model answers. Errors that need understanding (a wrong summary, a confident guess about the world) pass through. A false retry costs one extra model call, not a wrong answer.
 
-**What it does not do.** The reply check catches about a quarter of wrong replies: the ones a record contradicts. Errors that need understanding (a wrong summary, a confident guess about the world) pass through. A false retry costs one extra model call, not a wrong answer. Some numbers above come from sessions the rules were adjusted on; the "changed after confirm" rule was added after seeing that category.
-
-What we learned getting here: deleting "unsupported" sentences after the fact, by an NLI model or by rules, removed more correct text than wrong text in every test we ran. Grounding before the answer and gating actions before they run is what helped.
+What we learned getting here: deleting "unsupported" sentences after the fact, by an NLI model or by rules, removed more correct text than wrong text in every test we ran. Grounding before the answer, keeping the receipts the app drops, and gating actions before they run is what helped.
 
 ## Development
 
