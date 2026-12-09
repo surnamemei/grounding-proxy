@@ -16,7 +16,7 @@ SEEN = []
 def reply_for(req):
     """first answer: a false done-claim; after a grounding note: a real tool call"""
     last = req["messages"][-1].get("content") or ""
-    if "[Grounding check]" in last:
+    if "[Grounding check" in last:
         return {"role": "assistant", "content": None, "tool_calls": [
             {"id": "c1", "type": "function", "function": {"name": "set_reminder", "arguments": "{\"text\": \"call mom\", \"at\": \"15:00\"}"}}]}
     return {"role": "assistant", "content": CLAIM}

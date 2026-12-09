@@ -17,13 +17,16 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import guard
+from .ledger import Ledger
 
 HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "accept-encoding", "upgrade", "proxy-connection"}
 
 
 class Settings:
     def __init__(self, upstream, mode="log", cfg=None, log_path="grounding-proxy.jsonl", log_text=True, timeout=600,
-                 quiet=False, envelope=None, envelope_at="user", retry=True):
+                 quiet=False, envelope=None, envelope_at="user", retry=True, declare=None):
+        self.ledger = Ledger()
+        self.declare = bool(declare)   # off by default: in live tests it added false retries and no measurable gain
         self.upstream = upstream.rstrip("/")
         self.mode = mode
         self.cfg = cfg or {}
@@ -121,7 +124,10 @@ def make_handler(st: Settings):
             if status == 200:
                 try:
                     msg = _msg(json.loads(raw))
-                    f, note = guard.review(body, msg, st.cfg)
+                    ls = st.ledger.observe(body.get("messages") or [], st.cfg)
+                    f, note, _ = guard.review(body, msg, st.cfg, ls)
+                    if not msg.get("tool_calls") and msg.get("content"):
+                        st.ledger.commit(body.get("messages") or [], msg["content"], ls[0])
                     if note or f["logged"]:
                         st.log({"model": body.get("model"), "findings": f, "would_retry": bool(note), "reply": msg.get("content")})
                 except Exception as e:
@@ -136,23 +142,27 @@ def make_handler(st: Settings):
         def _enforce(self, body, data):
             stream = bool(body.get("stream"))
             try:
-                sent = guard.with_envelope(body, st.cfg, st.envelope_at) if st.envelope else body
+                ls = st.ledger.observe(body.get("messages") or [], st.cfg)
+                declare = st.declare and st.envelope
+                sent = guard.with_envelope(body, st.cfg, st.envelope_at, ls, declare) if st.envelope else body
                 status, raw, resp = self._call(sent)
                 if status != 200:
                     return self._send(status, raw, resp.headers.get("Content-Type") or "application/json")
                 j = json.loads(raw)
                 msg = _msg(j)
-                f, note = guard.review(body, msg, st.cfg)
+                f, note, cleaned = guard.review(body, msg, st.cfg, ls, declare)
                 row = {"model": body.get("model"), "findings": f, "reply": msg.get("content")}
-                final = msg
+                final = dict(msg, content=cleaned) if msg.get("content") is not None else msg
                 if note and st.retry:
                     row["retry_note"] = note
                     s2, raw2, _ = self._call(guard.retry_body(sent, msg, note))
                     if s2 == 200:
                         j2 = json.loads(raw2)
                         m2 = _msg(j2)
-                        f2, _note2 = guard.review(body, m2, st.cfg)
+                        f2, _note2, cleaned2 = guard.review(body, m2, st.cfg, ls, declare)
                         row["after_retry"] = f2
+                        if m2.get("content") is not None:
+                            m2 = dict(m2, content=cleaned2)
                         if m2.get("tool_calls") and f2["blocked_calls"]:
                             m2 = {"role": "assistant", "content": guard.ask_instead(body, f2)}
                         final, j = m2, j2
@@ -160,9 +170,11 @@ def make_handler(st: Settings):
                         final = {"role": "assistant", "content": guard.ask_instead(body, f)}
                 elif note and f["blocked_calls"]:
                     final = {"role": "assistant", "content": guard.ask_instead(body, f)}
-                if final is not msg or note or f["logged"]:
+                if note or f["logged"] or f.get("header") is None and declare and not msg.get("tool_calls"):
                     row["final_reply"] = final.get("content")
                     st.log(row)
+                if not final.get("tool_calls") and final.get("content"):
+                    st.ledger.commit(body.get("messages") or [], final["content"], ls[0])
                 ch = dict((j.get("choices") or [{}])[0])
                 ch["message"] = final
                 ch["finish_reason"] = "tool_calls" if final.get("tool_calls") else "stop"
@@ -234,7 +246,10 @@ def make_handler(st: Settings):
             if check:
                 try:
                     msg = {"role": "assistant", "content": "".join(text), "tool_calls": [calls[k] for k in sorted(calls)] or None}
-                    f, note = guard.review(body, msg, st.cfg)
+                    ls = st.ledger.observe(body.get("messages") or [], st.cfg)
+                    f, note, _ = guard.review(body, msg, st.cfg, ls)
+                    if not msg["tool_calls"] and msg["content"]:
+                        st.ledger.commit(body.get("messages") or [], msg["content"], ls[0])
                     if note or f["logged"]:
                         st.log({"model": body.get("model"), "stream": True, "findings": f, "would_retry": bool(note), "reply": msg["content"]})
                 except Exception as e:

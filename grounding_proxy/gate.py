@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import rules as R
-from .receipts import Session, tool_kind
+from .receipts import Record, Session, tool_kind
 from .tokens import tokens
 
 DESTRUCTIVE = re.compile(r"(^|_)(delete|remove|cancel|drop|purge|wipe|destroy|revoke|refund|transfer|pay|charge|withdraw)", re.I)
@@ -135,8 +135,15 @@ def _same_call(a, b):
 
 
 class Gate:
-    def __init__(self, messages, tools, cfg=None):
+    def __init__(self, messages, tools, cfg=None, extra=None):
         self.sess = Session(messages, cfg or {})
+        # receipts the ledger kept but the client did not resend: count them as earlier records
+        if extra:
+            have = {(r.tool, json.dumps(r.args, sort_keys=True, ensure_ascii=False), r.content) for r in self.sess.records}
+            back = {"OK": "success", "FAILED": "failure", "EMPTY": "notfound", "UNKNOWN": "info"}
+            restored = [Record(x.tool, x.args, x.content, back.get(x.status, "info"), x.kind, False, x.turn) for x in extra
+                        if (x.tool, json.dumps(x.args, sort_keys=True, ensure_ascii=False), x.content) not in have]
+            self.sess.records = restored + self.sess.records
         self.cfg = cfg or {}
         self.contracts = contracts(tools, cfg)
         prev = [m for m in messages if m.get("role") == "assistant" and m.get("content")]
@@ -202,16 +209,21 @@ class Gate:
                     return Block(name, "intent", "the user did not ask for this action; ask before doing it")
         # duplicate of an earlier write whose result is unknown or succeeded (unless the user asks for it again)
         lu = (s.last_user or "").lower()
-        again = bool(re.search(r"再|重新|again|once more|another", lu)) or any(
+        again = bool(re.search(r"再|重新|重试|retry|again|once more|another", lu)) or any(
             isinstance(v, str) and len(v) >= 2 and v.lower() in lu for v in args.values())
         for i, r in enumerate(s.records):
             if r.tool == name and r.kind == "write" and _same_call(r.args, args):
+                later = s.records[i + 1:]
                 # a later successful write by another tool (a delete, a cancel) may have undone it
-                undone = any(q.kind == "write" and q.ok and q.tool != name for q in s.records[i + 1:])
-                if r.outcome in ("success", "pending") and not again and not undone:
+                undone = any(q.kind == "write" and q.ok and q.tool != name for q in later)
+                # a later successful lookup means it was checked before retrying (verify, then retry)
+                verified = any(q.kind == "read" and q.outcome in ("success", "notfound") for q in later)
+                unclear = bool(UNKNOWN.search(r.content or "")) or r.outcome in ("info", "pending")
+                if unclear:
+                    if not verified:
+                        return Block(name, "duplicate", "an identical call got no clear result; look up whether it went through before retrying")
+                elif r.outcome == "success" and not again and not undone:
                     return Block(name, "duplicate", "the same call already succeeded; do not send it twice")
-                if UNKNOWN.search(r.content or "") or r.outcome == "info":
-                    return Block(name, "duplicate", "an identical call got no clear result; look up whether it went through before retrying")
         # after a yes to a confirmation question, the confirmed values bind the call (and count as evidence)
         confirmed = _speech(s.last_user, self.prev_assistant) == "confirm"
         if confirmed:

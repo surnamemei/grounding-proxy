@@ -17,7 +17,8 @@ WRITE_PREFIX = ("set", "add", "create", "update", "delete", "remove", "cancel", 
 TIME_WORDS = re.compile(r"(?:^|_)(time|clock|now|date|datetime|today)(?:$|_)", re.I)
 
 FAIL_TEXT = re.compile(r"^\s*(error|failed|failure|失败|错误|无法|不能|没能)|\b(failed|could not|couldn't|unable to|exception|traceback)\b|失败|出错", re.I)
-NOTFOUND_TEXT = re.compile(r"没有找到|没找到|找不到|未找到|查无|no (results|matches|records?|items?)|not found|nothing found|\[\]\s*$|^\s*\[\s*\]", re.I)
+UNCLEAR_TEXT = re.compile(r"\b(50[234]|gateway time-?out|service unavailable|timed? ?out|no response)\b|超时|无响应", re.I)
+NOTFOUND_TEXT =re.compile(r"没有找到|没找到|找不到|未找到|查无|no (results|matches|records?|items?)|not found|nothing found|\[\]\s*$|^\s*\[\s*\]", re.I)
 
 
 def outcome(content, is_error=False):
@@ -26,6 +27,9 @@ def outcome(content, is_error=False):
     if is_error:
         return "failure"
     s = str(content if not isinstance(content, (dict, list)) else json.dumps(content, ensure_ascii=False)).strip()
+    # a timeout or gateway error says nothing about whether a write took effect: unclear, not failed
+    if UNCLEAR_TEXT.search(s[:300]):
+        return "info"
     j = None
     if s[:1] in "{[":
         try:

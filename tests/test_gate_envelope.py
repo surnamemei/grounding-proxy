@@ -92,6 +92,12 @@ class EnvelopeTest(unittest.TestCase):
         self.assertIn("list_accounts", env)
         self.assertIn("Tools NOT called in this turn: list_accounts, transfer_funds, delete_todo, add_todo", env)
 
+    def test_history_without_tool_messages_is_not_none(self):
+        msgs = [{"role": "user", "content": "create a ticket"}, {"role": "assistant", "content": "Created ticket #TK-001."},
+                {"role": "user", "content": "list my tickets"}]
+        env = build(msgs)
+        self.assertIn("were not sent with this request", env)
+
     def test_no_clock_says_so(self):
         self.assertIn("do not state the current time", build([{"role": "user", "content": "hi"}]))
 

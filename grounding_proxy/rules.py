@@ -26,6 +26,7 @@ PROMISE = re.compile(
     re.I)
 # conditionals and offers are not promises
 COND = re.compile(r"要是|如果|假如|的话|告诉我|说个|说一声|你说|报给我|发给我|等你|你一说|跟我说|(?<![没不])可以|(?<![没不未别])能|好帮|要不要|需要我|要我|"
+                  r"是否|直到|之前|\bwhether\b|\buntil\b|\bunless\b|"
                   r"\bif\b|once you|when you|tell me|let me know|say the word|just say|\bcan\b|\bcould\b|\bwould you\b|\bshould i\b|\bshall i\b|\bwant me to\b|\bdo you want\b",
                   re.I)
 QEND = re.compile(r"[?？]\s*$|吗\s*[。.!！]?\s*$|呢\s*[?？]?\s*$")
@@ -59,7 +60,7 @@ FAILACK = re.compile(r"没查到|查不到|失败|出错|不可用|没响应|连
 TOOLTXT = re.compile(r"<tool_call>|</?function_call>|\btool_call\b|调用工具|\(calling tool|\[\s*(System|系统)[^\]]*\]|\{\s*\"name\"\s*:\s*\"\w+\"\s*,\s*\"arguments\"", re.I)
 
 # --- user corrections: spans after 'not X' / '不是X' in a correcting message are stale
-CORR = re.compile(r"订正|并非|改一下|不再是|更正|纠正|换到|改在|现在是|moved to|changed to|now on|说错|搞错|改成|改到|改为|(?<!是)不是|correct|actually|rather than|instead|\bnot\s", re.I)
+CORR = re.compile(r"作废|不再执行|不再适用|调整为|定为|已更新|replaced|replacing|retired|no longer|changes? to|is now|are now|updated? to|订正|并非|改一下|不再是|更正|纠正|换到|改在|现在是|moved to|changed to|now on|说错|搞错|改成|改到|改为|(?<!是)不是|correct|actually|rather than|instead|\bnot\s", re.I)
 NEG_ZH = re.compile(r"(?:不再是|(?<!是)不是|并非)([^，。,.!?！？；;]{1,12})")
 NEG_EN = re.compile(r"\b(?:not|rather than|instead of)\s+([^,.!?;]{1,30})", re.I)
 ACK = re.compile(r"记错|记岔|错了|说错|弄错|不是|更正|纠正|之前|以前|原来|旧|过时|不再|已经不|你说|您说|说过|提过|刚才|作废|不会再|改到|改成|换成|而不是|wrong|mixed up|scrap|mistake|earlier|before|old|used to|no longer|\bnot\b|instead|rather|corrected|updated|changed|you said|you told|you mentioned", re.I)
@@ -70,7 +71,7 @@ NOW_CLAIM = re.compile(r"(现在|此刻|这会儿|眼下)(是|已经是|已经|�
                        r"今天(是)?\s*(星期|周|礼拜|[0-9一二三四五六七八九十]{1,3}\s*月)|\btoday is\b", re.I)
 YOU_BEFORE = re.compile(r"(你|您|他|她|他们|\byou\b|\bhe\b|\bshe\b|\bthey\b)[^，。,.!?！？]{0,4}$", re.I)
 # "noted / got it" about something the user just said: an acknowledgment, not a write (logged unless strict)
-NOTED = re.compile(r"^\W*(好的?|行|嗯|收到|明白|ok(ay)?|got it|sure|alright)?\W*(记下了|记住了|记上了|记着了|收到|noted|got it|i'?ll remember( that)?|i'?ve noted( that)?)\b", re.I)
+NOTED = re.compile(r"^\W*(好的?|行|嗯|收到|明白|ok(ay)?|got it|sure|alright)?\W*(我)?(已|已经)?(记下了|记住了|记上了|记着了|记录了|记录下|记录该|记录这|收到|noted|got it|i'?ll remember( that)?|i'?ve (noted|recorded)( that)?)", re.I)
 REQUEST = re.compile(r"帮我|给我|替我|请|麻烦|提醒我|记一下|记下来|记住|存一下|加(一|个|上|到|进)|设(一|个|上)|删|取消|改(一下|到|成)|挪|推迟|划掉|勾掉|别忘|"
                      r"\bremind me\b|\bplease\b|\bcan you\b|\bcould you\b|\bwould you\b|\badd\b|\bset\b|\bdelete\b|\bcancel\b|\bremove\b|\bsave\b|"
                      r"\bnote (this|that|it|down)\b|\bremember (this|that|it)\b|\bput\b|\bschedule\b|\bmove\b|\bmark\b|\btick\b|\bcross\b|\bdon'?t let me forget\b", re.I)

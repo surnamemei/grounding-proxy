@@ -50,11 +50,12 @@ def main(argv=None):
     ap.add_argument("--envelope", choices=["auto", "on", "off"], default="auto", help="add the evidence notes to requests (auto: on in enforce mode)")
     ap.add_argument("--envelope-at", choices=["user", "system"], default="user", help="where to add them (user keeps prompt caches warm)")
     ap.add_argument("--no-retry", action="store_true", help="enforce mode: never ask the model to retry")
+    ap.add_argument("--declare", action="store_true", help="enforce mode: ask for a hidden [[did/checked]] line and check it (experimental)")
     ap.add_argument("--version", action="version", version=f"grounding-proxy {__version__}")
     a = ap.parse_args(argv)
     env = None if a.envelope == "auto" else a.envelope == "on"
     st = Settings(a.upstream, a.mode, _load_cfg(a.config), a.log or None, not a.no_log_text, a.timeout, a.quiet,
-                  envelope=env, envelope_at=a.envelope_at, retry=not a.no_retry)
+                  envelope=env, envelope_at=a.envelope_at, retry=not a.no_retry, declare=a.declare)
     serve(st, a.host, a.port)
     return 0
 

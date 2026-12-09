@@ -15,15 +15,17 @@ from .gate import Gate
 RETRY_RULES = {"did_no_record", "did_failed", "lookup_no_call", "now_no_source", "now_mismatch", "promise_no_record"}
 
 NOTE = {
-    "en": {"reply": "[Grounding check] Your last reply does not match this conversation's tool records:\n{items}\n"
-                    "Rewrite the reply. Either make the needed tool call now, or say plainly what was and was not done. "
-                    "If you only meant you noted it in this conversation, say exactly that.",
-           "call": "[Grounding check] These tool calls were not executed:\n{items}\n"
-                   "Fix them using values from the conversation, or ask the user instead.",
+    "en": {"reply": "[Grounding check, from the system, not from the user] A draft answer to this message did not match the tool records:\n{items}\n"
+                    "Answer the user's message above as if for the first time: make the needed tool call, or say plainly what was and was not done. "
+                    "Do not mention this check, the draft, or any earlier mistake.",
+           "call": "[Grounding check, from the system, not from the user] A draft answer proposed tool calls that were not executed:\n{items}\n"
+                   "Answer the user's message above as if for the first time: use values from the conversation, or ask the user. "
+                   "Do not mention this check or the draft.",
            "ask": "Before I do that, can you confirm? ({reason})"},
-    "zh": {"reply": "【依据检查】你上一条回复和本次对话的工具记录对不上：\n{items}\n"
-                    "请重写回复：要么现在就调用需要的工具，要么如实说明做了什么、没做什么。如果你只是想说在对话里记下了，就照实这么说。",
-           "call": "【依据检查】下面这些工具调用没有执行：\n{items}\n请改用对话里出现过的值，或者先问用户。",
+    "zh": {"reply": "【依据检查：来自系统，不是用户说的】对上面这条消息的一份草稿回答和工具记录对不上：\n{items}\n"
+                    "请像第一次回答那样回复用户上面的消息：需要的话就调用工具，否则如实说明做了什么、没做什么。不要提到这次检查、草稿或之前的错误。",
+           "call": "【依据检查：来自系统，不是用户说的】一份草稿回答提出的工具调用没有执行：\n{items}\n"
+                   "请像第一次回答那样回复用户上面的消息：改用对话里出现过的值，或者先问用户。不要提到这次检查或草稿。",
            "ask": "做之前想先跟你确认一下：{reason}"},
 }
 
@@ -33,6 +35,10 @@ WHY = {
     "lookup_no_call": {"en": "it says something was checked, but no tool was called in this turn", "zh": "说查过了，但本轮没有调用工具"},
     "now_no_source": {"en": "it states the current time, but no clock was given", "zh": "说了现在的时间，但没有时间来源"},
     "now_mismatch": {"en": "the time it states differs from the clock", "zh": "说的时间和时钟对不上"},
+    "failed_once": {"en": "the last call failed and was made only once in this turn; if the user asked for a retry, call it again now, otherwise say it failed and was not retried",
+                    "zh": "本轮最后一次调用失败了，而且只调用了一次；如果用户要求重试，现在就再调用一次，否则如实说明失败了、没有重试"},
+    "write_once": {"en": "an action in this turn failed or got no clear result and was tried only once; if it should still be done, check whether it went through and try once more now, otherwise tell the user plainly it was not done after one attempt",
+                   "zh": "本轮有一个操作失败或没有明确结果，而且只尝试了一次；如果还应该完成，就先确认是否生效、再试一次，否则如实告诉用户：只试了一次，没有完成"},
     "promise_no_record": {"en": "it promises to check, but the turn ends without a call", "zh": "说要去查，但本轮结束时并没有调用"},
 }
 
@@ -42,58 +48,183 @@ def lang_of(messages):
     return "zh" if len(re.findall(r"[一-鿿]", t)) > len(t) * 0.15 else "en"
 
 
-def review(body, msg, cfg=None):
-    """msg: the assistant message from upstream. returns (findings dict, retry note or None)"""
+HEADER = re.compile(r"^\s*\[\[\s*(none|did|checked)\b[^\]\n]*\]\]\s*\n?", re.I)
+HEADER_ANY = re.compile(r"\[\[\s*(?:none|did|checked)\b[^\]\n]*\]\]\s*\n?", re.I)
+DID_RULES = {"did_no_record", "did_failed", "promise_no_record"}
+LOOK_RULES = {"lookup_no_call"}
+
+
+def strip_header(text):
+    return HEADER_ANY.sub("", text or "").lstrip("\n")
+
+
+def parse_header(text):
+    """[[did: create_ticket; checked: lookup_policy, list_tickets]] / [[none]] -> {"did": [...], "checked": [...]}
+    or None when absent. Tool names, not receipt ids: in the live test the model miscounted ids (R2 for R1) but
+    never misnamed a tool. Receipt ids (R3) are still accepted."""
+    m = HEADER.match(text or "")
+    if not m:
+        return None
+    h = m.group(0)
+    out = {"did": [], "checked": []}
+    for part in re.split(r"[;|]", h.strip(" \n[]")):
+        kv = part.split(":", 1)
+        k = kv[0].strip().lower()
+        if k in out and len(kv) == 2:
+            out[k] = [x for x in re.findall(r"[A-Za-z_][\w.\-]*", kv[1]) if x.lower() not in ("none", "and")]
+    return out
+
+
+def check_header(h, receipts):
+    """problems with a declared header, checked against the ledger. A lookup tool listed under "did" is read as
+    "checked" (a wrong field, not a false claim)."""
+    receipts = receipts or []
+    by_id = {r.rid.upper(): r for r in receipts}
+
+    def find(x):
+        if re.fullmatch(r"[Rr]\d+", x):
+            r = by_id.get(x.upper())
+            return [r] if r else []
+        return [r for r in receipts if r.tool == x]
+
+    probs = []
+    for x in h["did"]:
+        rs = find(x)
+        if not rs:
+            probs.append(("did", x, "no record"))
+            continue
+        writes = [r for r in rs if r.kind == "write"]
+        if not writes:
+            continue
+        if not any(r.status == "OK" for r in writes):
+            probs.append(("did", x, f"status {writes[-1].status}"))
+    for x in h["checked"]:
+        if not find(x):
+            probs.append(("checked", x, "no record"))
+    return probs
+
+
+HWHY = {"en": "\"{k}: {rid}\" was declared, but that call {why}", "zh": "声明了“{k}: {rid}”，但这个调用{why}"}
+HWHY_ZH = {"no record": "没有任何记录"}
+HWHY_EN = {"no record": "has no record"}
+
+
+def review(body, msg, cfg=None, ledger_state=None, declared=False):
+    """msg: the assistant message from upstream; ledger_state: (receipts, present ids, current ids) or None;
+    declared: the request asked for a [[...]] header. returns (findings, retry note or None, cleaned reply text)"""
     cfg = cfg or {}
     messages = body.get("messages") or []
     lang = lang_of(messages)
     tools = body.get("tools")
-    f = {"blocked_calls": [], "retry_rules": [], "logged": []}
+    receipts = ledger_state[0] if ledger_state else None
+    f = {"blocked_calls": [], "retry_rules": [], "logged": [], "header": None, "header_problems": []}
     if msg.get("tool_calls"):
-        blocks = Gate(messages, tools, cfg).check_calls(msg["tool_calls"])
+        blocks = Gate(messages, tools, cfg, extra=receipts).check_calls(msg["tool_calls"])
         f["blocked_calls"] = [b.to_dict() for b in blocks]
+        cleaned = strip_header(msg.get("content") or "") if msg.get("content") else msg.get("content")
         if blocks:
             items = "\n".join(f"- {b.tool}: {b.reason}" for b in blocks)
-            return f, NOTE[lang]["call"].format(items=items)
-        return f, None
-    text = msg.get("content") or ""
+            return f, NOTE[lang]["call"].format(items=items), cleaned
+        return f, None, cleaned
+    raw = msg.get("content") or ""
+    h = parse_header(raw) if declared else None
+    text = strip_header(raw)
     if not text.strip():
-        return f, None
+        return f, None, text
     rep = check(messages, text, cfg, tools)
     hits = [i for i in rep.items if i.action == "drop" and i.rule in RETRY_RULES] + \
            [type("X", (), x)() for x in rep.reply_level if x.get("rule") in RETRY_RULES]
-    f["retry_rules"] = [{"rule": h.rule, "text": getattr(h, "text", "").strip()} for h in hits]
     f["logged"] = [{"rule": i.rule, "text": i.text.strip()} for i in rep.items if i.action == "drop" and i.rule not in RETRY_RULES] + rep.logged
+    if h is not None:
+        # the declared header replaces prose parsing: a valid receipt for "did"/"checked" settles those claims
+        f["header"] = h
+        probs = check_header(h, receipts)
+        f["header_problems"] = [{"kind": k, "rid": rid, "why": why} for k, rid, why in probs]
+        ok_did = any(p[0] == "did" for p in probs) is False and bool(h["did"])
+        ok_chk = bool(h["checked"]) and not any(p[0] == "checked" for p in probs)
+        hits = [x for x in hits if not ((x.rule in DID_RULES and ok_did) or (x.rule in LOOK_RULES and (ok_chk or ok_did)))]
+        if probs:
+            items = []
+            for k, rid, why in probs:
+                items.append("- " + (HWHY["zh"].format(k=k, rid=rid, why=HWHY_ZH.get(why, why.replace("status", "的状态是")))
+                                     if lang == "zh" else HWHY["en"].format(k=k, rid=rid, why=HWHY_EN.get(why, "has " + why))))
+            f["retry_rules"] = [{"rule": "header_" + k, "text": f"{rid}: {why}"} for k, rid, why in probs]
+            return f, NOTE[lang]["reply"].format(items="\n".join(items)), text
+    # count check from the ledger, no wording: the turn ends right after a lookup that failed and was tried only once.
+    # In the live tests the model then sometimes wrote "I retried and it failed again" without a second call.
+    if ledger_state:
+        # "I checked" may refer to a lookup in an earlier turn: with one on record, log it instead of retrying
+        # (in live runs this rule caused most of the needless retries)
+        if any(r.kind == "read" and r.status in ("OK", "EMPTY") and r.rid not in ledger_state[2] for r in receipts):
+            kept = [x for x in hits if x.rule != "lookup_no_call"]
+            f["logged"] += [{"rule": "lookup_no_call", "text": getattr(x, "text", "").strip()} for x in hits if x.rule == "lookup_no_call"]
+            hits = kept
+        cur = [r for r in receipts if r.rid in ledger_state[2] and r.kind != "time"]
+        if cur and cur[-1].kind == "read" and cur[-1].status == "FAILED":
+            last = cur[-1]
+            tries = sum(1 for r in cur if r.tool == last.tool and r.args == last.args)
+            if tries == 1:
+                hits.append(type("X", (), {"rule": "failed_once", "text": last.tool})())
+        # same for an action: it failed or got no clear answer, was tried once, and nothing later in the turn did it
+        # (live runs: one 503 on create_ticket, then "both attempts failed")
+        for i, w in enumerate(cur):
+            if w.kind != "write" or w.status not in ("FAILED", "UNKNOWN"):
+                continue
+            same = [r for r in cur if r.tool == w.tool and r.args == w.args]
+            if len(same) == 1 and not any(r.tool == w.tool and r.kind == "write" and r.status == "OK" and r.args == w.args for r in cur[i + 1:]):
+                hits.append(type("X", (), {"rule": "write_once", "text": w.tool})())
+                break
+    f["retry_rules"] = [{"rule": x.rule, "text": getattr(x, "text", "").strip()} for x in hits]
     if not hits:
-        return f, None
+        return f, None, text
     seen, items = set(), []
-    for h in hits:
-        if h.rule in seen:
+    for x in hits:
+        if x.rule in seen:
             continue
-        seen.add(h.rule)
-        quote = getattr(h, "text", "").strip()
-        items.append(f"- {WHY[h.rule][lang]}" + (f": \"{quote[:120]}\"" if quote else ""))
-    return f, NOTE[lang]["reply"].format(items="\n".join(items))
+        seen.add(x.rule)
+        quote = getattr(x, "text", "").strip()
+        items.append(f"- {WHY[x.rule][lang]}" + (f": \"{quote[:120]}\"" if quote else ""))
+    return f, NOTE[lang]["reply"].format(items="\n".join(items)), text
 
 
 def ask_instead(body, findings):
     lang = lang_of(body.get("messages") or [])
-    reason = "; ".join(b["reason"] for b in findings.get("blocked_calls") or [])[:200]
+    bs = findings.get("blocked_calls") or []
+    if lang == "zh":
+        reason = "；".join(ASK_ZH.get(b.get("stage"), "这一步需要你确认") for b in bs)[:200]
+    else:
+        reason = "; ".join(b["reason"] for b in bs)[:200]
     return NOTE[lang]["ask"].format(reason=reason)
 
 
+ASK_ZH = {"duplicate": "同样的操作之前已经发过，结果不明确或已成功，重复发送可能会重复执行",
+          "intent": "你好像没有明确要求做这一步",
+          "provenance": "要用到的一个值在对话里找不到来源",
+          "roles": "来源和目标看起来对调了",
+          "confirmed": "要用的值和你刚才确认的不一样"}
+
+
 def retry_body(body, msg, note):
-    msgs = list(body.get("messages") or [])
-    draft = {"role": "assistant", "content": msg.get("content") or ""}
-    if msg.get("tool_calls"):
-        draft["content"] = (msg.get("content") or "") + "\n" + "\n".join(
-            f"[proposed call] {tc['function']['name']}({tc['function'].get('arguments')})" for tc in msg["tool_calls"])
-    msgs += [draft, {"role": "user", "content": note}]
+    """the same request again, with the note added where the evidence notes go (the current user message). The
+    draft is not added as a turn: a model that sees its draft and a correction answers the correction ("you're
+    right, my last reply...") instead of the user"""
+    msgs = [dict(m) for m in (body.get("messages") or [])]
+    idx = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
+    if idx is None:
+        msgs.append({"role": "user", "content": note})
+    else:
+        c = msgs[idx].get("content")
+        if isinstance(c, list):
+            msgs[idx]["content"] = c + [{"type": "text", "text": "\n\n" + note}]
+        else:
+            msgs[idx]["content"] = (c or "") + "\n\n" + note
     return dict(body, messages=msgs, stream=False)
 
 
-def with_envelope(body, cfg, where):
+def with_envelope(body, cfg, where, ledger_state=None, declare=False):
     try:
-        return envelope.apply(body, cfg, where)
+        if ledger_state:
+            return envelope.apply(body, cfg, where, ledger_state[0], ledger_state[2], declare, present=ledger_state[1])
+        return envelope.apply(body, cfg, where, declare=declare)
     except Exception:
         return body

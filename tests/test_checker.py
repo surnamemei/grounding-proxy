@@ -120,7 +120,7 @@ class Receipts(unittest.TestCase):
         self.assertEqual(outcome('{"ok": true}'), "success")
         self.assertEqual(outcome('{"status": "error"}'), "failure")
         self.assertEqual(outcome("[]"), "notfound")
-        self.assertEqual(outcome("ERROR: timeout"), "failure")
+        self.assertEqual(outcome("ERROR: timeout"), "info")
         self.assertEqual(outcome("No results found"), "notfound")
 
     def test_tool_kind(self):

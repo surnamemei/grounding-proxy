@@ -230,12 +230,14 @@ def _check_sentence(L: _Ledger, raw: str):
             stk0 = tokens(s)
             if all(stk0[k] <= ut[k] for k in stk0):
                 return Item(raw, "flag", "noted_unbacked", "acknowledges what the user said; no write")
-        if not cur_ok and L.cur_read_text:
-            # a success word that reports this turn's lookup ("the second query succeeded: shipped, ETA 19:00")
+        read_all = "\n".join(r.text() for r in sess.records if r.kind in ("read", "time") and r.ok)
+        if not cur_ok and read_all:
+            # a status word that reports a lookup result ("the second query succeeded: shipped, ETA 19:00"), from
+            # this turn or an earlier one: every value and code in the sentence is in a read result
             stk_r = tokens(s)
-            rtk_r = tokens(L.cur_read_text)
+            rtk_r = tokens(read_all)
             codes = set(CODE.findall(s))
-            if (any(stk_r.values()) or codes) and all(stk_r[k] <= rtk_r[k] for k in stk_r) and all(c in L.cur_read_text for c in codes):
+            if (any(stk_r.values()) or codes) and all(stk_r[k] <= rtk_r[k] for k in stk_r) and all(c in read_all for c in codes):
                 return Item(raw, "keep")
         if not cur_ok:
             earlier = [r for r in sess.writes(current=False, ok=True) if not r.current and words & R.content_words(r.text())]
