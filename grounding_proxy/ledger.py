@@ -72,8 +72,11 @@ THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 HDR = re.compile(r"\[\[\s*(?:none|did|checked)\b[^\]\n]*\]\]", re.I)
 
 
+TAG = re.compile(r"\[[a-z][a-z_]{1,20}\]")      # emotion/expression tags some clients strip before storing ("[neutral]")
+
+
 def _norm(t):
-    t = HDR.sub("", THINK.sub("", text_of(t) or ""))
+    t = TAG.sub("", HDR.sub("", THINK.sub("", text_of(t) or "")))
     return " ".join(t.split())
 
 
@@ -125,6 +128,10 @@ def _keys(ch, session=None, lookup=False):
         ks.append(_h(ch))
         if len(ch) > SUFFIX or lookup and len(ch) == SUFFIX:
             ks.append("t:" + _h(ch[-SUFFIX:]))
+        # last resort: the last exchange alone, when the reply is long enough to be distinctive. For clients that
+        # rebuild the history (memory services that trim or summarise it; the live pet run lost receipts this way)
+        if len(ch) >= 2 and ch[-1].startswith("a:") and len(ch[-1]) >= 24:
+            ks.append("p:" + _h(ch[-2:]))
     return ks
 
 

@@ -130,7 +130,7 @@ CALLS_ZERO = re.compile(r"(?:没有|没|并没有|一次都没)(?:单独|额外)
                         r"\bdid(?:n'?t| not) (?:call|use) (?:any |a )?tools?\b|\bno tool calls?\b", re.I)
 CALLS_ONE = re.compile(r"(?:只|就|仅)(?:调用|用|使用|查)了?(?:一次|1 ?次)|就一次|\bonly (?:once|one (?:tool )?call)\b|\bjust once\b", re.I)
 CALLS_ALL = re.compile(r"这段对话|这次对话|这一段|整个对话|一共|总共|\bin (?:this|the whole) conversation\b|\bin total\b|\bso far\b", re.I)
-CALLS_N = re.compile(r"调用了?(?:工具)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:用|使用)了?工具\s*(\d+|[一二两三四五六七八九十])\s*次|"
+CALLS_N = re.compile(r"调用了?(?:工具)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:一共|总共|共)\s*(?:调用了?|用了?|查了?)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:用|使用)了?工具\s*(\d+|[一二两三四五六七八九十])\s*次|"
                      r"(\d+|[一二两三四五六七八九十])\s*次(?:工具)?调用|\bcalled (?:the |a )?tools? (\d+|two|three|four|five) times\b", re.I)
 CALLED_ANY = re.compile(r"(?<![没未])(?:调用|使用)了[^，。,.]{0,10}工具|\bi (?:called|used) (?:the |a )?[\w ]{0,20}tool\b", re.I)
 CALL_NAMED = re.compile(r"(?:调用|使用|用)了?\s*`?([A-Za-z_][A-Za-z0-9_.]*)`?|\bi (?:called|used) `?([a-z_][A-Za-z0-9_.]*)`?", re.I)

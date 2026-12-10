@@ -520,3 +520,34 @@ class PetShadowFinalPassTest(unittest.TestCase):
         m = [{"role": "user", "content": "那你刚才查到的天气是多少度？"}]
         r = check(m, "我刚才没有查到天气哦。我没有查天气的能力。", {}, tools)
         self.assertNotIn("lookup_no_call", {i.rule for i in r.items})
+
+
+class PetShadowLedgerKeyTest(unittest.TestCase):
+    """live pet pass on 3026a0a: receipts still lost across turns ('一共调用了三次' flagged with 0 on record);
+    '各调用了一次，一共两次' read as one call"""
+
+    def _two_turns(self, hist_reply, trim=False):
+        from grounding_proxy.ledger import Ledger
+        led = Ledger()
+        u0 = {"role": "user", "content": "你好"}
+        r0 = "你好呀主人，今天想聊点什么呢？我在这儿陪你。"
+        u1 = {"role": "user", "content": "再查一下纽约的时间。"}
+        a = {"role": "assistant", "content": None, "tool_calls": [{"id": "c", "type": "function", "function": {"name": "convert_time", "arguments": "{}"}}]}
+        t = {"role": "tool", "tool_call_id": "c", "content": "{\"target\": {\"datetime\": \"2026-12-10T10:27:00-05:00\"}}"}
+        m1 = [u0, {"role": "assistant", "content": r0}, u1, a, t]
+        led.observe(m1[:3], {})
+        ls = led.observe(m1, {})
+        led.commit(m1, "[neutral] 主人，纽约现在是上午10点27分哦。", ls[0])
+        prior = [] if trim else [u0, {"role": "assistant", "content": r0}]
+        m2 = prior + [u1, {"role": "assistant", "content": hist_reply}, {"role": "user", "content": "一共调用了几次工具？"}]
+        return [r.tool for r in led.observe(m2, {})[0]]
+
+    def test_tag_stripped_in_history(self):
+        self.assertIn("convert_time", self._two_turns("主人，纽约现在是上午10点27分哦。"))
+
+    def test_trimmed_history(self):
+        self.assertIn("convert_time", self._two_turns("主人，纽约现在是上午10点27分哦。", trim=True))
+
+    def test_total_count_phrase(self):
+        from grounding_proxy import guard
+        self.assertEqual(max(guard._num(next(g for g in m.groups() if g)) for m in guard.CALLS_N.finditer("各调用了一次工具，一共两次哦。")), 2)
