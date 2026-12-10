@@ -26,7 +26,7 @@ TXT = {
            "this": "this turn", "none": "(none)", "turn": "turn {n}", "above": "result is in the messages above",
            "notsent": "(earlier tool messages were not sent with this request; earlier calls may have happened: do not deny or doubt earlier replies because of this)",
            "notcalled": "Tools NOT called in this turn",
-           "status": "Status: OK = done/returned data; FAILED = did not succeed (a failed lookup can simply be retried); EMPTY = ran, found nothing; UNKNOWN = an action with no clear answer: it may or may not have taken effect (check before repeating it).",
+           "status": "Status: OK = done/returned data (an OK action took effect: do not check it again); FAILED = did not succeed (a failed lookup can simply be retried); EMPTY = ran, found nothing; UNKNOWN = an action with no clear answer: it may or may not have taken effect (check before repeating it).",
            "rules": "Say you did or checked something only if a receipt shows it, and never claim more attempts or retries than there are receipt lines. If something is not here or in the conversation, say you don't know or offer to look it up. The clock lines give the time at each turn: an earlier reply that stated the time of its own turn was right, even though it differs from now. Mention a clock time only if the user asks. Earlier receipts are history: if the user asks about the current state, call the tool again.",
            "declare": "Start your final reply with one line that the user will not see: [[did: <tool names>]] for actions that succeeded (status OK) and that you report as done, "
                       "[[checked: <tool names>]] for lookups whose results you report, both in one line if needed (e.g. [[did: tool_a; checked: tool_b, tool_c]]), "
@@ -39,7 +39,7 @@ TXT = {
            "this": "本轮", "none": "（无）", "turn": "第{n}轮", "above": "结果在上面的消息里",
            "notsent": "（这次请求没有附带之前的工具消息：之前可能调用过工具，不要因此否认或怀疑之前的回复）",
            "notcalled": "本轮没有调用的工具",
-           "status": "状态：OK = 已完成/返回了数据；FAILED = 没有成功（查询失败可以直接重试）；EMPTY = 执行了但没找到；UNKNOWN = 操作没有明确结果，可能生效也可能没有（重复之前先查一下）。",
+           "status": "状态：OK = 已完成/返回了数据（OK 的操作已经生效，不用再查一遍）；FAILED = 没有成功（查询失败可以直接重试）；EMPTY = 执行了但没找到；UNKNOWN = 操作没有明确结果，可能生效也可能没有（重复之前先查一下）。",
            "rules": "只有回执能证明，才能说自己做了或查了什么；说尝试或重试了几次，不能多于回执的行数。这里和对话里都没有的信息，就说不知道，或者主动提出去查。clock 行是每一轮当时的时间：之前的回复说的是它那一轮的时间就是对的，和现在不一样不代表说错了。除非用户问，不用提这些时间。之前的回执是历史：用户问现在的情况时，要重新调用工具。",
            "declare": "最终回复的第一行写一行用户看不到的声明：[[did: 工具名]] 列出成功了（状态 OK）、你说已经做成的操作，"
                       "[[checked: 工具名]] 列出你在回复里引用了结果的查询，需要时写在同一行（例如 [[did: tool_a; checked: tool_b, tool_c]]），"
