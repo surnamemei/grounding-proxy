@@ -258,3 +258,19 @@ class CutTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UserValueTest(unittest.TestCase):
+    def test_earlier_user_value_listed(self):
+        msgs = [{"role": "user", "content": "Found it: the Reno backup gate code is 4410."},
+                {"role": "assistant", "content": "Noted."},
+                {"role": "user", "content": "What's the Reno backup gate code again?"}]
+        env = build(msgs)
+        self.assertIn("Values the user stated earlier", env)
+        self.assertIn("4410", env)
+
+    def test_questions_and_current_turn_not_listed(self):
+        msgs = [{"role": "user", "content": "What's the gate code?"},
+                {"role": "assistant", "content": "I don't have it."},
+                {"role": "user", "content": "The gate code is 4410."}]
+        self.assertNotIn("Values the user stated earlier", build(msgs))

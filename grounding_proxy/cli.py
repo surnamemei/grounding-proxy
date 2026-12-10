@@ -44,6 +44,7 @@ def main(argv=None):
     ap.add_argument("--mode", choices=["log", "gate", "enforce"], default="log", help="log: never change anything (default); gate: add evidence notes and gate tool calls, stream text unchanged; enforce: also retry contradicted replies (text is held until checked)")
     ap.add_argument("--config", help="JSON file: read_tools / write_tools / time_tools lists, lang, strict_noted")
     ap.add_argument("--log", default="grounding-proxy.jsonl", help="JSONL log of findings ('' to disable)")
+    ap.add_argument("--log-all", action="store_true", help="log mode: write a row for every checked reply, not only those with findings")
     ap.add_argument("--no-log-text", action="store_true", help="log rule names only, not reply text")
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--quiet", action="store_true")
@@ -58,7 +59,7 @@ def main(argv=None):
     env = None if a.envelope == "auto" else a.envelope == "on"
     st = Settings(a.upstream, a.mode, _load_cfg(a.config), a.log or None, not a.no_log_text, a.timeout, a.quiet,
                   envelope=env, envelope_at=a.envelope_at, retry=not a.no_retry, declare=a.declare,
-                  ledger_file=a.ledger_file, ledger_ttl_days=a.ledger_ttl_days)
+                  ledger_file=a.ledger_file, ledger_ttl_days=a.ledger_ttl_days, log_all=a.log_all)
     serve(st, a.host, a.port)
     return 0
 

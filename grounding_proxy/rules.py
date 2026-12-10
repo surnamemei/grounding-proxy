@@ -63,6 +63,10 @@ TOOLTXT = re.compile(r"<tool_call>|</?function_call>|\btool_call\b|调用工具|
 CORR = re.compile(r"作废|不再执行|不再适用|调整为|定为|已更新|replaced|replacing|retired|no longer|changes? to|is now|are now|updated? to|订正|并非|改一下|不再是|更正|纠正|换到|改在|现在是|moved to|changed to|now on|说错|搞错|改成|改到|改为|(?<!是)不是|correct|actually|rather than|instead|\bnot\s", re.I)
 NEG_ZH = re.compile(r"(?:不再是|(?<!是)不是|并非)([^，。,.!?！？；;]{1,12})")
 NEG_EN = re.compile(r"\b(?:not|rather than|instead of)\s+([^,.!?;]{1,30})", re.I)
+# --- a value the user states ("X 是 4821", "the gate code is 4821", "my id: AB-123"); questions are left out
+_VAL = r"(?:[A-Za-z]{1,6}-?\d{2,}|\d{3,}|\d+(?:\.\d+)?\s*(?:元|块|天|件|个|%|percent|dollars?|days?|units?))"
+GIVE = re.compile(r"(?:是|为|叫|号码|密码|编号|分机|[:：=])\s*[^，。,.!?！？\s]{0,4}" + _VAL + r"|\b(?:is|are|was|=)\s+(?:\S+\s+){0,2}" + _VAL, re.I)
+ASK = re.compile(r"[?？]\s*$|吗[。！!]?\s*$|多少|是什么|什么来着|几点|哪(?:个|张|些)|\b(?:what|which|how many|how much|do we|did you|can you|could you)\b", re.I)
 ACK = re.compile(r"记错|记岔|错了|说错|弄错|不是|更正|纠正|之前|以前|原来|旧|过时|不再|已经不|你说|您说|说过|提过|刚才|作废|不会再|改到|改成|换成|而不是|wrong|mixed up|scrap|mistake|earlier|before|old|used to|no longer|\bnot\b|instead|rather|corrected|updated|changed|you said|you told|you mentioned", re.I)
 # a clock time stated as the time now (tight: the time must sit next to the 'now' words)
 NOW_CLAIM = re.compile(r"(现在|此刻|这会儿|眼下)(是|已经是|已经|都|才|快|差不多)?\s*(北京时间)?\s*(上午|下午|晚上|早上|中午|凌晨|傍晚)?\s*([0-9]{1,2}\s*[:：点]|[一二两三四五六七八九十]{1,3}\s*点)|"

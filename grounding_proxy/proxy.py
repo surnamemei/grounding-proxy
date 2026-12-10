@@ -26,7 +26,8 @@ HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding"
 
 class Settings:
     def __init__(self, upstream, mode="log", cfg=None, log_path="grounding-proxy.jsonl", log_text=True, timeout=600,
-                 quiet=False, envelope=None, envelope_at="user", retry=True, declare=None, ledger_file=None, ledger_ttl_days=30):
+                 quiet=False, envelope=None, envelope_at="user", retry=True, declare=None, ledger_file=None, ledger_ttl_days=30, log_all=False):
+        self.log_all = bool(log_all)   # log mode: also write a row for requests with no finding (a denominator)
         self.ledger = Ledger(path=ledger_file, ttl_days=ledger_ttl_days)
         self.declare = bool(declare)   # off by default: in live tests it added false retries and no measurable gain
         self.upstream = upstream.rstrip("/")
@@ -137,7 +138,7 @@ def make_handler(st: Settings):
                     f, note, _ = guard.review(body, msg, st.cfg, ls)
                     if not msg.get("tool_calls") and msg.get("content"):
                         st.ledger.commit(body.get("messages") or [], msg["content"], ls[0], session=self._sid())
-                    if note or f["logged"]:
+                    if note or f["logged"] or st.log_all:
                         st.log({"model": body.get("model"), "findings": f, "would_retry": bool(note), "reply": msg.get("content")})
                 except Exception as e:
                     st.log({"error": repr(e)})
@@ -359,7 +360,7 @@ def make_handler(st: Settings):
                     f, note, _ = guard.review(body, msg, st.cfg, ls)
                     if not msg["tool_calls"] and msg["content"]:
                         st.ledger.commit(body.get("messages") or [], msg["content"], ls[0], session=self._sid())
-                    if note or f["logged"]:
+                    if note or f["logged"] or st.log_all:
                         st.log({"model": body.get("model"), "stream": True, "findings": f, "would_retry": bool(note), "reply": msg["content"]})
                 except Exception as e:
                     st.log({"error": repr(e)})

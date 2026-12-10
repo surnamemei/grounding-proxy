@@ -21,6 +21,7 @@ TXT = {
     "en": {"head": "[Grounding notes from the system, not from the user: the records of this conversation]",
            "now": "Current time", "noclock": "(not given: do not state the current time unless a tool returns it)",
            "corr": "Updates and corrections the user gave in this conversation (they override older tool results and the old values; mention the old value only as old)",
+           "gave": "Values the user stated earlier in this conversation (the user's own word is their source: repeat them when asked and say the user gave them; do not say there is no record of them)",
            "rec": "Tool receipts with the turn they happened in, and the clock at each turn (status, call, result; one line per call). Every earlier call is listed; calls of this turn are listed only if the messages above do not show them. These calls really happened; trust them over memory",
            "this": "this turn", "none": "(none)", "turn": "turn {n}", "above": "result is in the messages above",
            "notsent": "(earlier tool messages were not sent with this request; earlier calls may have happened: do not deny or doubt earlier replies because of this)",
@@ -33,6 +34,7 @@ TXT = {
     "zh": {"head": "【对话依据：来自系统，不是用户说的。本次对话的记录】",
            "now": "当前时间", "noclock": "（未提供：除非工具返回了时间，不要说出现在几点）",
            "corr": "用户在本次对话里给出的更新和更正（以它们为准，覆盖较早的工具结果和旧值；提到旧值时要说明是旧的）",
+           "gave": "用户在本次对话里早先说过的值（来源就是用户本人：被问到时照实复述，并说明是用户告诉的；不要说没有记录）",
            "rec": "工具回执（注明是第几轮）以及每一轮的时钟（状态、调用、结果；每次调用一行）。之前各轮的调用都列出；本轮的调用只列上面消息里没显示的。这些调用真实发生过，以它们为准，不要凭记忆",
            "this": "本轮", "none": "（无）", "turn": "第{n}轮", "above": "结果在上面的消息里",
            "notsent": "（这次请求没有附带之前的工具消息：之前可能调用过工具，不要因此否认或怀疑之前的回复）",
@@ -125,6 +127,12 @@ def build(messages, tools=None, cfg=None, receipts=None, current=None, declare=F
     if corr:
         out.append(L["corr"] + ":")
         out += corr[-6:]
+    # values the user stated earlier (codes, numbers, ids): live runs showed models denying a code the user gave
+    # ("no record of that code") because only tool results counted as records
+    gave = ["- " + _flat(u)[:160] for u in s.users[:-1] if R.GIVE.search(u) and not R.CORR.search(u) and not R.ASK.search(u)]
+    if gave:
+        out.append(L["gave"] + ":")
+        out += gave[-8:]
     out.append(L["rec"] + ":")
     # list only what the messages do not already show: a call shown twice reads as two calls
     # (live runs: "both attempts returned 503" after one call, "duplicate" after one create)
