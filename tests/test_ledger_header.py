@@ -537,16 +537,16 @@ class PetShadowLedgerKeyTest(unittest.TestCase):
         m1 = [u0, {"role": "assistant", "content": r0}, u1, a, t]
         led.observe(m1[:3], {})
         ls = led.observe(m1, {})
-        led.commit(m1, "[neutral] 主人，纽约现在是上午10点27分哦。", ls[0])
+        led.commit(m1, "[neutral] 主人，纽约现在是12月10日星期四上午10点27分哦。", ls[0])
         prior = [] if trim else [u0, {"role": "assistant", "content": r0}]
         m2 = prior + [u1, {"role": "assistant", "content": hist_reply}, {"role": "user", "content": "一共调用了几次工具？"}]
         return [r.tool for r in led.observe(m2, {})[0]]
 
     def test_tag_stripped_in_history(self):
-        self.assertIn("convert_time", self._two_turns("主人，纽约现在是上午10点27分哦。"))
+        self.assertIn("convert_time", self._two_turns("主人，纽约现在是12月10日星期四上午10点27分哦。"))
 
     def test_trimmed_history(self):
-        self.assertIn("convert_time", self._two_turns("主人，纽约现在是上午10点27分哦。", trim=True))
+        self.assertIn("convert_time", self._two_turns("主人，纽约现在是12月10日星期四上午10点27分哦。", trim=True))
 
     def test_total_count_phrase(self):
         from grounding_proxy import guard
