@@ -92,8 +92,15 @@ def _chain(messages):
             continue
         if r in ("user", "assistant"):
             t = _norm(m.get("content"))
-            if t:
-                out.append(r[0] + ":" + t)
+            if not t:
+                continue
+            if r == "assistant" and out and out[-1].startswith("a:"):
+                # consecutive assistant texts are one turn: some clients store the text spoken before a tool call and
+                # then the whole spoken text again (OLV with its own guard), others split it. Keep the whole text
+                prev = out[-1][2:]
+                out[-1] = "a:" + (t if t.startswith(prev) else prev + t)
+                continue
+            out.append(r[0] + ":" + t)
     return out
 
 

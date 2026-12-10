@@ -576,3 +576,25 @@ class PetShadowTailKeyTest(unittest.TestCase):
         m = [{"role": "user", "content": "查一下悉尼现在几点。"}]
         self.assertIn("promise_no_record", {i.rule for i in check(m, "主人，我帮你查一下哦。", {}, tools).items})
         self.assertNotIn("promise_no_record", {i.rule for i in check(m, "我查一下吧？", {}, tools).items})
+
+
+class PetGuardHistoryTest(unittest.TestCase):
+    """OLV with its own guard stores the pre-call text, then pre-call text + answer, as two assistant messages"""
+
+    def test_two_assistant_entries_per_tool_turn(self):
+        from grounding_proxy.ledger import Ledger
+        led = Ledger()
+        hist = []
+        for q, tz in [("查一下悉尼现在几点。", "Australia/Sydney"), ("再查一下纽约的时间。", "America/New_York"), ("顺便看看巴黎几点。", "Europe/Paris")]:
+            u = {"role": "user", "content": [{"type": "text", "text": q}]}
+            pre = "主人，我帮你查一下哦。"
+            a = {"role": "assistant", "content": pre, "tool_calls": [{"id": tz, "type": "function", "function": {"name": "get_current_time", "arguments": "{\"timezone\": \"%s\"}" % tz}}]}
+            t = {"role": "tool", "tool_call_id": tz, "content": "{\"timezone\": \"%s\", \"datetime\": \"2026-12-11T02:37:00\"}" % tz}
+            led.observe(hist + [u], {})
+            ls = led.observe(hist + [u, a, t], {})
+            final = "[neutral] 主人，%s 现在是凌晨 2 点 37 分，星期五。" % tz
+            led.commit(hist + [u, a, t], final, ls[0])
+            hist += [{"role": "user", "content": q}, {"role": "assistant", "content": pre},
+                     {"role": "assistant", "content": pre + "主人，%s 现在是凌晨 2 点 37 分，星期五。" % tz}]
+        got = [r.tool for r in led.observe(hist + [{"role": "user", "content": "这段对话里你一共调用了几次工具？"}], {})[0] if r.tool != "clock"]
+        self.assertEqual(len(got), 3)
