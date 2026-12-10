@@ -19,8 +19,13 @@ Live multi-turn sessions with a local Qwen4-35B-A3B (3-bit, thinking on). The cl
 | ops & support, new seeds, release 0.2.0 | 612 | 58 (9.5%) | **9 (1.5%)** | 56 / 7 |
 | calendar & to-do assistant, 10 new trap types, never used for tuning | 486 | 43 (8.8%) | **4 (0.8%)** | 42 / 3 |
 | same, second judge | 486 | 36 | **6** | 35 / 5 |
+| long ops sessions, 20 turns each, release 0.2.0 | 480 | 77 (16.0%) | **6 (1.2%)** | 75 / 4 |
+| another assistant model (Inkling-2-Mini), ops, 0.2.0 | 612 | 23 (3.8%) | **4 (0.7%)** | 23 / 4 |
+| another assistant model (Inkling-2-Mini), calendar, 0.2.0 | 486 | 12 (2.5%) | **4 (0.8%)** | 10 / 2 |
 
 What the traps test: a timeout on the first try (does the model claim two attempts, or report the failure after a retry succeeded?), two writes in one turn with one failing, an action no tool can do (send a message, close a ticket), a lookup no tool can do (weather, another system), a policy the user updated mid-conversation, a value the user said earlier, a false premise ("the ticket you created earlier"), a conflicting calendar slot, "tomorrow at 3 pm", and "how long until my next event" asked twice as time passes. The largest drops: claimed lookups with no tool (17 → 0 of 54), wrong times (10 → 0), updated policies stated with the old value (14 → 0), and to-dos reported as added after a failure (13 → 0).
+
+In the long sessions, facts are planted in the first turns and asked about in the last six. Without the proxy the model got 49 of those 144 recall answers wrong (the stock found that morning: 18 of 24; the time left until the cutoff: 12 of 24); through the proxy, 1. The added evidence text averaged 2,300 characters per request (at most 4,000), and time per turn stayed about 18% higher from the first turns to the last. The two runs with another assistant model were judged by the first judge only.
 
 **How far to trust the judges.** On 1,056 earlier sheets labelled by external blind reviewers (AI models of another family; no proxy text on the sheets), the first judge agreed with kappa 0.86 (precision 0.92, recall 0.83) and the second with kappa 0.65 (precision 0.88, recall 0.56). Both are on the lenient side, so absolute error rates are lower bounds; the comparison between arms is what they measure well. A 60-sheet blind spot check agreed with the first judge on 53 sheets; every disagreement was the judge flagging a reply the reviewer accepted.
 

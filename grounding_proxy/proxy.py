@@ -160,7 +160,8 @@ def make_handler(st: Settings):
                 j = json.loads(raw)
                 msg = _msg(j)
                 f, note, cleaned = guard.review(body, msg, st.cfg, ls, declare)
-                row = {"model": body.get("model"), "findings": f, "reply": msg.get("content")}
+                row = {"model": body.get("model"), "findings": f, "reply": msg.get("content"),
+                       "added_chars": len(json.dumps(sent.get("messages"), ensure_ascii=False)) - len(json.dumps(body.get("messages"), ensure_ascii=False))}
                 final = dict(msg, content=cleaned) if msg.get("content") is not None else msg
                 if note and st.retry:
                     row["retry_note"] = note
