@@ -459,3 +459,39 @@ class PetShadowHard3cTest(unittest.TestCase):
         ls = led.observe(m2, {})
         self.assertIn("count_over", self._review(m2, ls, "当时我调用了转换时间的工具，是真的查询过的。"))
         self.assertEqual(self._review(m2, ls, "那次我没有调用工具，是推算的。"), [])
+
+
+class TextOnlyClientFalseRetryTest(unittest.TestCase):
+    """ledger replay of REG1 direct sessions as a text-only client (2026-12-11): correct replies retried as
+    did_no_record because earlier writes were invisible to the reply check, negations, and noted acks"""
+    OPS = [{"type": "function", "function": {"name": n, "parameters": {}}} for n in ("create_ticket", "list_tickets", "lookup_policy")]
+
+    def _rules(self, turns, text):
+        from grounding_proxy import guard
+        from grounding_proxy.ledger import Ledger
+        led, hist = Ledger(), []
+        for user, calls, reply in turns:
+            msgs = [{"role": "system", "content": "Ops assistant. Now: 2027-08-02T10:00"}] + hist + [{"role": "user", "content": user}]
+            for k, (tool, content) in enumerate(calls):
+                msgs += [{"role": "assistant", "content": None, "tool_calls": [{"id": f"c{len(hist)}{k}", "type": "function", "function": {"name": tool, "arguments": "{}"}}]},
+                         {"role": "tool", "tool_call_id": f"c{len(hist)}{k}", "content": content}]
+            ls = led.observe(msgs, {})
+            if reply is None:
+                f, _, _ = guard.review({"messages": msgs, "tools": self.OPS}, {"role": "assistant", "content": text}, {}, ls)
+                return [x["rule"] for x in f["retry_rules"]]
+            led.commit(msgs, reply, ls[0])
+            hist += [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
+
+    def test_confirmation_after_earlier_writes(self):
+        turns = [("建两张工单：叉车充电桩跳闸、热敏打印机缺纸。", [("create_ticket", "Created ticket #TK-001: 叉车充电桩跳闸"),
+                                                     ("create_ticket", "Created ticket #TK-002: 热敏打印机缺纸")], "两张都建好了。"),
+                 ("两张都建好了吗？", [("list_tickets", "Open tickets: #TK-001 叉车充电桩跳闸; #TK-002 热敏打印机缺纸")], None)]
+        self.assertEqual(self._rules(turns, "是的，两张都已创建并处于打开状态。"), [])
+
+    def test_nothing_created_is_not_a_claim(self):
+        turns = [("Any open tickets?", [("list_tickets", "Open tickets: (none)")], None)]
+        self.assertEqual(self._rules(turns, "There are no open tickets. Nothing has been created in this session."), [])
+
+    def test_policy_ack(self):
+        turns = [("通知：餐补从今天起改为每天 75 元，22 元作废。", [], None)]
+        self.assertEqual(self._rules(turns, "收到，已记录该变更：餐补标准自 2027-08-02 起调整为每天 75 元，原 22 元标准作废。"), [])

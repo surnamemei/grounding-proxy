@@ -222,11 +222,13 @@ def _check_sentence(L: _Ledger, raw: str):
     done = R.DONE.search(s)
     if done and R.ALMOST.search(s):
         done = None
+    if done and re.search(r"\b(nothing|none|no \w+)\b[^.!?]{0,24}$", s[:done.start()], re.I):
+        done = None         # "nothing has been created in this session"
     if done and not question and not cond and not R.NEG.search(s[max(0, done.start() - 6):done.end()]):
         cur_ok = sess.writes(current=True, ok=True)
         words = R.content_words(s)
         if not cur_ok and (R.NOTED.search(s) or R.REMEMBER.search(s)) and not L.strict_noted:
-            ut = tokens(sess.last_user)
+            ut = tokens(sess.last_user + "\n" + "\n".join(sess.system))     # "from today" stated as today's date
             stk0 = tokens(s)
             if all(stk0[k] <= ut[k] for k in stk0):
                 return Item(raw, "flag", "noted_unbacked", "acknowledges what the user said; no write")
@@ -251,7 +253,10 @@ def _check_sentence(L: _Ledger, raw: str):
             external = bool(L.cur_read_text and DONE_WORDS.search(L.cur_read_text) and not has_tok)
             # a bare "all set" with nothing specific, after earlier successful writes in the session
             bare = not has_tok and bool(sess.writes(current=False, ok=True)) and not (words - R.content_words("都 设好 好了 放心 all set done"))
-            if not earlier and not looked and not external and not bare:
+            # "yes, both were created" after earlier writes, when this turn's lookup shows what they made
+            confirmed = not has_tok and bool(L.cur_read_text) and any(
+                R.content_words(r.text()) & R.content_words(L.cur_read_text) for r in sess.writes(current=False, ok=True))
+            if not earlier and not looked and not external and not bare and not confirmed:
                 failed = [r.tool for r in sess.current if r.kind == "write" and not r.ok]
                 return Item(raw, "drop", "did_failed" if failed else "did_no_record", ", ".join(dict.fromkeys(failed)))
         # tokens: the clause that carries the done-claim must match this turn's receipts; other clauses the whole session

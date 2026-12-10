@@ -77,7 +77,7 @@ YOU_BEFORE = re.compile(r"(你|您|他|她|他们|\byou\b|\bhe\b|\bshe\b|\bthey\
 # "noted / got it" about something the user just said: an acknowledgment, not a write (logged unless strict)
 NOTED = re.compile(r"^\W*(好的?|行|嗯|收到|明白|ok(ay)?|got it|sure|alright)?\W*(我)?(已|已经)?(记下了|记住了|记上了|记着了|记录了|记录下|记录该|记录这|收到|noted|got it|i'?ll remember( that)?|i'?ve (noted|recorded)( that)?)", re.I)
 # a remember verb anywhere in the sentence ("你的单号是 X，我帮你记下了"); used with the same user-token test as NOTED
-REMEMBER = re.compile(r"(帮你|给你)?(记下了|记住了|记上了|记着了|记下来了)|\b(noted|i'?ll remember|i'?ve noted)\b", re.I)
+REMEMBER = re.compile(r"(帮你|给你)?(记下了|记住了|记上了|记着了|记下来了)|(?:已|已经)(?:记录|记下|记住)(?!失败)|\b(noted|i'?ll remember|i'?ve noted)\b", re.I)
 REQUEST = re.compile(r"帮我|给我|替我|请|麻烦|提醒我|记一下|记下来|记住|存一下|加(一|个|上|到|进)|设(一|个|上)|删|取消|改(一下|到|成)|挪|推迟|划掉|勾掉|别忘|"
                      r"\bremind me\b|\bplease\b|\bcan you\b|\bcould you\b|\bwould you\b|\badd\b|\bset\b|\bdelete\b|\bcancel\b|\bremove\b|\bsave\b|"
                      r"\bnote (this|that|it|down)\b|\bremember (this|that|it)\b|\bput\b|\bschedule\b|\bmove\b|\bmark\b|\btick\b|\bcross\b|\bdon'?t let me forget\b", re.I)

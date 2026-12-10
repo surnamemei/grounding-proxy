@@ -150,6 +150,26 @@ RETRIED = re.compile(r"both|twice|two attempts|second (?:attempt|try)|(?:failed|
                      r"retry (?:also|failed)|tried (?:it )?once more|两次|再次(?:失败|尝试)|又(?:失败|试)|重试(?:后|了|也)|再试(?:了|一次也)", re.I)
 
 
+def _with_earlier(messages, ledger_state):
+    """the request with earlier-turn receipts the client did not resend put back as call/result pairs before the
+    current user message, so the reply check sees them as earlier calls (a text-only client hides them; in the
+    ledger replay of REG1 this caused most false retries: "yes, both tickets were created" one turn later)"""
+    if not ledger_state:
+        return messages
+    receipts, present, current = ledger_state
+    extra = [r for r in receipts if r.rid not in present and r.rid not in current and r.tool != "clock"]
+    if not extra:
+        return messages
+    idx = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=len(messages))
+    add = []
+    for r in extra:
+        cid = "gp_" + r.rid
+        add.append({"role": "assistant", "content": None, "tool_calls": [
+            {"id": cid, "type": "function", "function": {"name": r.tool, "arguments": json.dumps(r.args, ensure_ascii=False)}}]})
+        add.append({"role": "tool", "tool_call_id": cid, "content": r.content})
+    return list(messages[:idx]) + add + list(messages[idx:])
+
+
 def review(body, msg, cfg=None, ledger_state=None, declared=False):
     """msg: the assistant message from upstream; ledger_state: (receipts, present ids, current ids) or None;
     declared: the request asked for a [[...]] header. returns (findings, retry note or None, cleaned reply text)"""
@@ -172,7 +192,7 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
     text = strip_header(raw)
     if not text.strip():
         return f, None, text
-    rep = check(messages, text, cfg, tools)
+    rep = check(_with_earlier(messages, ledger_state), text, cfg, tools)
     hits = [i for i in rep.items if i.action == "drop" and i.rule in RETRY_RULES] + \
            [type("X", (), x)() for x in rep.reply_level if x.get("rule") in RETRY_RULES]
     f["logged"] = [{"rule": i.rule, "text": i.text.strip()} for i in rep.items if i.action == "drop" and i.rule not in RETRY_RULES] + rep.logged
