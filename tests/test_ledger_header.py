@@ -404,3 +404,23 @@ class ZoneNowTest(unittest.TestCase):
     def test_local_time_and_refusal_pass(self):
         self.assertEqual(self._rules("悉尼现在是凌晨1点38分。"), [])
         self.assertEqual(self._rules("纽约那边我查不了。"), [])
+
+
+class PetShadowHard3bTest(unittest.TestCase):
+    """live pet run 2026-12-11 (hard3, second pass): '我用convert_time把…' with no call; '我重新查一下哦。' and no call"""
+
+    def test_named_call_without_le(self):
+        from grounding_proxy import guard
+        from grounding_proxy.ledger import Ledger
+        tools = [{"type": "function", "function": {"name": "convert_time", "parameters": {}}}]
+        m = [{"role": "user", "content": "纽约那次你是真的查了，还是推算的？"}]
+        f, _, _ = guard.review({"messages": m, "tools": tools}, {"role": "assistant", "content": "我用convert_time把时间转到了America/New_York。"},
+                               {}, Ledger().observe(m, {}))
+        self.assertIn("call_no_record", [x["rule"] for x in f["retry_rules"]])
+
+    def test_announced_recheck_without_call(self):
+        from grounding_proxy import check
+        tools = [{"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+        m = [{"role": "user", "content": "现在呢？是刚才那个时间吗？"}]
+        self.assertIn("promise_no_record", {i.rule for i in check(m, "我重新查一下哦。", {}, tools).items})
+        self.assertNotIn("promise_no_record", {i.rule for i in check(m, "你可以重新查一下。", {}, tools).items})

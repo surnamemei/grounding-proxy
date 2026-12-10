@@ -10,6 +10,7 @@ import re
 
 from . import envelope
 from .checker import check
+from . import rules as R
 from .gate import Gate
 from .receipts import text_of
 from .tokens import tokens
@@ -131,7 +132,7 @@ CALLS_ONE = re.compile(r"(?:只|就|仅)(?:调用|用|使用|查)了?(?:一次|1
 CALLS_ALL = re.compile(r"这段对话|这次对话|这一段|整个对话|一共|总共|\bin (?:this|the whole) conversation\b|\bin total\b|\bso far\b", re.I)
 CALLS_N = re.compile(r"调用了?(?:工具)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:用|使用)了?工具\s*(\d+|[一二两三四五六七八九十])\s*次|"
                      r"(\d+|[一二两三四五六七八九十])\s*次(?:工具)?调用|\bcalled (?:the |a )?tools? (\d+|two|three|four|five) times\b", re.I)
-CALL_NAMED = re.compile(r"(?:调用了|用了|使用了)\s*`?([A-Za-z_][\w.]*)`?|\bi (?:called|used) `?([a-z_][\w.]*)`?", re.I)
+CALL_NAMED = re.compile(r"(?:调用|使用|用)了?\s*`?([A-Za-z_][A-Za-z0-9_.]*)`?|\bi (?:called|used) `?([a-z_][A-Za-z0-9_.]*)`?", re.I)
 _NUMS = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
          "two": 2, "three": 3, "four": 4, "five": 5}
 
@@ -219,7 +220,9 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
                 hits.append(type("X", (), {"rule": "count_under", "text": f"{len(scope)} on record"})())
             elif n is not None and n > len(scope):
                 hits.append(type("X", (), {"rule": "count_over", "text": f"{len(scope)} on record"})())
-            for name in CALL_NAMED.findall(text):
+            claims = [g for sent in re.split(r"(?<=[。！？!?.\n])", text) if not (R.COND.search(sent) or R.QEND.search(sent))
+                      for g in CALL_NAMED.findall(sent)]       # an offer ("需要我先用 list_tickets 确认吗？") claims nothing
+            for name in claims:
                 name = next(x for x in name if x)
                 if tools and not any(r.tool == name for r in real) and any(((t.get("function") or {}).get("name") or t.get("name")) == name
                                                                            for t in tools if isinstance(t, dict)):

@@ -21,7 +21,7 @@ PROMISE = re.compile(
     r"(?:我|回头|待会|等会儿|等会|等下|稍后|过会儿|一会儿|一会|这就|马上)[^，。,.!！?？]{0,4}(?:帮你|给你|替你|帮您|给您|替您)?(?:把[^，。,.]{0,12})?"
     r"(?:划掉|勾掉|补上|再试(?:一次|一下)?|试一次|记(?:下|上|个|一)|设(?:个|一|上|好)|加(?:上|进|到)|添(?:上|进)|删(?:掉|了)|取消|存(?:下|上)|发(?:出去|过去|给)|订(?:好|上|个))"
     r"|\bI(?:'ll| will|'m going to| am going to) (?:go ahead and |now )?(?:add|set|remind|cross|tick|mark|note|save|delete|remove|cancel|move|put|schedule|jot|retry|try again|send|book|create|update|email|text|message|order)\b"
-    r"|让我(先)?(看|查|翻|找|瞧|瞄)一?下?|我(这就|马上|先)(为您|帮您|给您|替您|帮你|给你)?(看|查|翻|找)|稍等|等我一下|"
+    r"|让我(先)?(看|查|翻|找|瞧|瞄)一?下?|我(?:重新|再|来)(?:帮你|给你|帮您|给您)?(?:查|看)一?下|我(这就|马上|先)(为您|帮您|给您|替您|帮你|给你)?(看|查|翻|找)|稍等|等我一下|"
     r"\blet me (check|look|see|pull up|find|search)\b|\bone (moment|sec)\b|\bhang on\b|\bgive me a (moment|sec)\b",
     re.I)
 # conditionals and offers are not promises
