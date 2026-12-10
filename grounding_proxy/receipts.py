@@ -14,6 +14,8 @@ WRITE_PREFIX = ("set", "add", "create", "update", "delete", "remove", "cancel", 
                 "edit", "move", "rename", "complete", "mark", "snooze", "schedule", "book", "start", "stop", "open",
                 "close", "insert", "upload", "submit", "assign", "archive", "reply", "forward", "pay", "order", "run",
                 "execute", "apply", "enable", "disable", "toggle", "launch", "install", "commit", "push", "merge", "make", "new")
+# pure functions: they compute an answer and change nothing ("convert_time" with a target zone is not the clock)
+PURE_PREFIX = ("convert", "calculate", "calc", "compute", "translate", "estimate", "format", "parse", "validate")
 TIME_WORDS = re.compile(r"(?:^|_)(time|clock|now|date|datetime|today)(?:$|_)", re.I)
 
 FAIL_TEXT = re.compile(r"^\s*(error|failed|failure|失败|错误|无法|不能|没能)|\b(failed|could not|couldn't|unable to|exception|traceback)\b|失败|出错", re.I)
@@ -109,6 +111,8 @@ def tool_kind(name, cfg):
     base = (name or "").split(".")[-1].split("__")[-1]
     parts = [p.lower() for p in re.split(r"[_\-\s]+|(?<=[a-z])(?=[A-Z])", base) if p]
     head = parts[0] if parts else ""
+    if head in PURE_PREFIX:
+        return "read"
     if TIME_WORDS.search("_".join(parts)) and (head in READ_PREFIX or "_".join(parts) in ("now", "time", "clock", "date", "today", "current_time")):
         return "time"
     if head in READ_PREFIX or (head not in WRITE_PREFIX and any(p in READ_ANY for p in parts)):

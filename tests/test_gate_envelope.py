@@ -114,3 +114,18 @@ class EnvelopeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PureToolTest(unittest.TestCase):
+    """live pet shadow run 2026-12-11: convert_time(target_timezone=Asia/Tokyo) after "查一下东京" was gated as an
+    unasked write with an unsourced value"""
+
+    def test_convert_is_a_read_and_not_gated(self):
+        from grounding_proxy.gate import Gate
+        from grounding_proxy.receipts import tool_kind
+        self.assertEqual(tool_kind("convert_time", {}), "read")
+        self.assertEqual(tool_kind("get_current_time", {}), "time")
+        msgs = [{"role": "user", "content": "帮我同时查一下悉尼和东京现在几点。"}]
+        tc = [{"id": "x", "type": "function", "function": {"name": "convert_time",
+               "arguments": "{\"source_timezone\": \"Australia/Sydney\", \"time\": \"01:15\", \"target_timezone\": \"Asia/Tokyo\"}"}}]
+        self.assertEqual(Gate(msgs, [{"type": "function", "function": {"name": "convert_time"}}], {}).check_calls(tc), [])
