@@ -551,3 +551,28 @@ class PetShadowLedgerKeyTest(unittest.TestCase):
     def test_total_count_phrase(self):
         from grounding_proxy import guard
         self.assertEqual(max(guard._num(next(g for g in m.groups() if g)) for m in guard.CALLS_N.finditer("各调用了一次工具，一共两次哦。")), 2)
+
+
+class PetShadowTailKeyTest(unittest.TestCase):
+    """live pet pass on 881722b: receipts lost when the stored reply carries extra text in front of the final answer"""
+
+    def test_stored_reply_with_repeated_pre_text(self):
+        from grounding_proxy.ledger import Ledger
+        u = {"role": "user", "content": "查一下东京和首尔现在几点。"}
+        a1 = {"role": "assistant", "content": "主人，我帮你查一下哦。", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "get_current_time", "arguments": "{}"}}]}
+        a2 = {"role": "assistant", "content": "稍等。", "tool_calls": [{"id": "b", "type": "function", "function": {"name": "get_current_time", "arguments": "{\"timezone\": \"Asia/Seoul\"}"}}]}
+        m1 = [u, a1, {"role": "tool", "tool_call_id": "a", "content": "{}"}, a2, {"role": "tool", "tool_call_id": "b", "content": "{}"}]
+        led = Ledger()
+        led.observe([u], {})
+        ls = led.observe(m1, {})
+        led.commit(m1, "[neutral] 主人，东京和首尔现在都是12月11日星期五凌晨0点35分哦。", ls[0])
+        stored = "主人，我帮你查一下哦。主人，我帮你查一下哦。主人，东京和首尔现在都是12月11日星期五凌晨0点35分哦。"
+        m2 = [u, {"role": "assistant", "content": stored}, {"role": "user", "content": "各调用了几次？"}]
+        self.assertEqual([r.tool for r in led.observe(m2, {})[0] if r.tool != "clock"], ["get_current_time", "get_current_time"])
+
+    def test_i_will_check_with_no_call(self):
+        from grounding_proxy import check
+        tools = [{"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+        m = [{"role": "user", "content": "查一下悉尼现在几点。"}]
+        self.assertIn("promise_no_record", {i.rule for i in check(m, "主人，我帮你查一下哦。", {}, tools).items})
+        self.assertNotIn("promise_no_record", {i.rule for i in check(m, "我查一下吧？", {}, tools).items})

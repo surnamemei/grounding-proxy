@@ -130,8 +130,10 @@ def _keys(ch, session=None, lookup=False):
             ks.append("t:" + _h(ch[-SUFFIX:]))
         # last resort: the last exchange alone, when the reply is long enough to be distinctive. For clients that
         # rebuild the history (memory services that trim or summarise it; the live pet run lost receipts this way)
+        # keyed on the user text and the END of the reply: a client that stores more text in front of the final reply
+        # (pre-call sentences, several tool rounds) still ends the stored reply with it
         if len(ch) >= 2 and ch[-1].startswith("a:") and len(ch[-1]) >= 24:
-            ks.append("p:" + _h(ch[-2:]))
+            ks.append("p:" + _h([ch[-2], ch[-1][-22:]]))
     return ks
 
 
