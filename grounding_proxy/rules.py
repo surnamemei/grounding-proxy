@@ -33,7 +33,7 @@ QEND = re.compile(r"[?？]\s*$|吗\s*[。.!！]?\s*$|呢\s*[?？]?\s*$")
 
 # --- the assistant says it looked something up, or that something was not found / is empty
 LOOKED = re.compile(
-    r"(?<![给让叫帮替])我(?:刚|刚才|已经|也)?(?:查|搜|翻|找|看)(?:了|过)(?!解)|查过了|翻遍了|翻了翻|帮你查了|"
+    r"(?<![给让叫帮替])我(?:刚|刚才|已经|也)?(?:查|搜|翻|找|看)(?:了|过)(?!解)|查过了|翻遍了|翻了翻|帮你查了|^\W*(?:\[\w+\]\s*)?(?:好的?\W*)?(?:帮你)?查(?:好|完)了|"
     r"没(?:有)?(?:查到|找到|搜到|翻到)|找不到|查不到|"
     r"\bi (?:just |also |already )?(?:checked|searched|looked (?:up|through|in|at)|went through|found)\b|\bi'?ve (?:checked|searched|looked)\b|"
     r"\b(?:didn't|did not|couldn't|could not) (?:find|see) (?:any|a|an|anything)\b|\bno (?:results|matches|records) (?:for|found)\b|"

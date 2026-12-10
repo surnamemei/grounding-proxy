@@ -292,3 +292,44 @@ class RememberAckTest(unittest.TestCase):
 
     def test_ack_with_a_store_tool_is_still_a_claim(self):
         self.assertIn("did_no_record", self._rules(self.NOTE_TOOL))
+
+
+class PetShadowCountTest(unittest.TestCase):
+    """live pet shadow run 2026-12-11: the client resends only text, so the model undercounts earlier calls, and
+    a bare "查好了" opened a reply with no call at all"""
+    T = [{"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+
+    def _turn2(self):
+        from grounding_proxy.ledger import Ledger
+        u1 = {"role": "user", "content": "帮我同时查一下悉尼和东京现在几点。"}
+        calls = {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "get_current_time", "arguments": "{\"timezone\": \"Australia/Sydney\"}"}},
+            {"id": "b", "type": "function", "function": {"name": "get_current_time", "arguments": "{\"timezone\": \"Asia/Tokyo\"}"}}]}
+        m1 = [u1, calls, {"role": "tool", "tool_call_id": "a", "content": "{\"datetime\": \"2026-12-11T01:09:00+11:00\"}"},
+              {"role": "tool", "tool_call_id": "b", "content": "{\"datetime\": \"2026-12-10T23:09:00+09:00\"}"}]
+        led = Ledger()
+        ls = led.observe(m1, {})
+        rep = "查好了。悉尼凌晨1点09分，东京晚上11点09分。"
+        led.commit(m1, rep, ls[0])
+        m2 = [u1, {"role": "assistant", "content": rep}, {"role": "user", "content": "你刚才调用了几次工具？"}]
+        return m2, led.observe(m2, {})
+
+    def _rules(self, text):
+        from grounding_proxy import guard
+        m2, ls = self._turn2()
+        f, _, _ = guard.review({"messages": m2, "tools": self.T}, {"role": "assistant", "content": text}, {}, ls)
+        return [x["rule"] for x in f["retry_rules"]]
+
+    def test_undercount_is_retried(self):
+        self.assertIn("count_under", self._rules("我刚才只调用了一次工具哦，查的是悉尼时间。"))
+        self.assertIn("count_under", self._rules("东京是我推算的，没有单独调用工具查询。"))
+
+    def test_right_count_and_this_turn_denial_pass(self):
+        self.assertEqual(self._rules("我刚才调用了两次工具，分别查了悉尼和东京。"), [])
+        self.assertEqual(self._rules("这一轮我没有重新调用工具。"), [])
+
+    def test_bare_done_lookup_without_call(self):
+        from grounding_proxy import check
+        m = [{"role": "user", "content": "再查一次伦敦的时间。"}]
+        r = check(m, "[neutral] 查好了，伦敦现在是晚上6点09分。", {}, self.T)
+        self.assertIn("lookup_no_call", {i.rule for i in r.items})

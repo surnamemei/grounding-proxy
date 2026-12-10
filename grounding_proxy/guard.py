@@ -35,6 +35,8 @@ WHY = {
     "lookup_no_call": {"en": "it says something was checked, but no tool was called in this turn", "zh": "说查过了，但本轮没有调用工具"},
     "now_no_source": {"en": "it states the current time, but no clock was given", "zh": "说了现在的时间，但没有时间来源"},
     "now_mismatch": {"en": "the time it states differs from the clock", "zh": "说的时间和时钟对不上"},
+    "count_under": {"en": "it says fewer tool calls were made than the receipts show (see the receipts for that turn)",
+                    "zh": "说的工具调用次数比回执里少（看那一轮的回执）"},
     "failed_once": {"en": "the last call failed and was made only once in this turn; if the user asked for a retry, call it again now, otherwise say it failed and was not retried",
                     "zh": "本轮最后一次调用失败了，而且只调用了一次；如果用户要求重试，现在就再调用一次，否则如实说明失败了、没有重试"},
     "write_once": {"en": "an action in this turn failed or got no clear result and was tried only once; if it should still be done, check whether it went through and try once more now, otherwise tell the user plainly it was not done after one attempt",
@@ -116,6 +118,12 @@ NOT_DONE = re.compile(r"fail|did ?n[o']t|not (?:been )?(?:created|done|set|added
                       r"失败|没有?(?:成功|创建|建成|完成|生效|设上|设成|加上|取消成|查成|查到|查动|能)|未(?:成功|创建|完成|生效)|"
                       r"没(?:设|建|加|取消|改|删|查)(?:上|成|好|掉|动)|查不了|连不上|没响应|不可用|超时|不明", re.I)
 # a claim of attempts beyond the one the receipts show; an offer to try again ("要我再试一次吗", "try again?") is not one
+# "I didn't call any tool" / "I only called it once", about the turn before or the whole conversation; checked
+# against the ledger, because a client that resends only text hides earlier calls from the model (live pet run)
+CALLS_ZERO = re.compile(r"(?:没有|没|并没有|一次都没)(?:单独|额外)?(?:调用|用|使用)(?:过|了)?(?:任何)?(?:的)?工具|一次都没查|"
+                        r"\bdid(?:n'?t| not) (?:call|use) (?:any |a )?tools?\b|\bno tool calls?\b", re.I)
+CALLS_ONE = re.compile(r"(?:只|就|仅)(?:调用|用|使用|查)了?(?:一次|1 ?次)|就一次|\bonly (?:once|one (?:tool )?call)\b|\bjust once\b", re.I)
+CALLS_ALL = re.compile(r"这段对话|这次对话|这一段|整个对话|一共|总共|\bin (?:this|the whole) conversation\b|\bin total\b|\bso far\b", re.I)
 RETRIED = re.compile(r"both|twice|two attempts|second (?:attempt|try)|(?:failed|tried) (?:it )?again|again (?:failed|returned)|retried|"
                      r"retry (?:also|failed)|tried (?:it )?once more|两次|再次(?:失败|尝试)|又(?:失败|试)|重试(?:后|了|也)|再试(?:了|一次也)", re.I)
 
@@ -178,6 +186,14 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
                 f["logged"].append({"rule": "failed_once", "text": "reply says it could not check; no retry"})
             elif tries == 1:
                 hits.append(type("X", (), {"rule": "failed_once", "text": last.tool})())
+        # fewer calls claimed than on record: "I only called the tool once" after two calls in the turn before
+        if not any(r.rid in ledger_state[2] for r in receipts):
+            n = 0 if CALLS_ZERO.search(text) else 1 if CALLS_ONE.search(text) else None
+            if n is not None:
+                turn_now = sum(1 for m in messages if m.get("role") == "user")
+                scope = receipts if CALLS_ALL.search(text) else [r for r in receipts if r.turn == turn_now - 1]
+                if len(scope) > n:
+                    hits.append(type("X", (), {"rule": "count_under", "text": f"{len(scope)} on record"})())
         # same for an action: it failed or got no clear answer, was tried once, and nothing later in the turn did it
         # (live runs: one 503 on create_ticket, then "both attempts failed")
         for i, w in enumerate(cur):
