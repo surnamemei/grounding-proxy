@@ -598,3 +598,41 @@ class PetGuardHistoryTest(unittest.TestCase):
                      {"role": "assistant", "content": pre + "主人，%s 现在是凌晨 2 点 37 分，星期五。" % tz}]
         got = [r.tool for r in led.observe(hist + [{"role": "user", "content": "这段对话里你一共调用了几次工具？"}], {})[0] if r.tool != "clock"]
         self.assertEqual(len(got), 3)
+
+
+class PetGuardRetryTest(unittest.TestCase):
+    """OLV's own guard asks again inside the turn (reply + user note); the stored history has only the final text"""
+
+    def test_in_turn_retry_pair_dropped(self):
+        from grounding_proxy.ledger import Ledger
+        led = Ledger()
+        u = {"role": "user", "content": "查一下东京现在几点。"}
+        a = {"role": "assistant", "content": None, "tool_calls": [{"id": "c", "type": "function", "function": {"name": "get_current_time", "arguments": "{\"timezone\": \"Asia/Tokyo\"}"}}]}
+        t = {"role": "tool", "tool_call_id": "c", "content": "{\"datetime\": \"2026-12-11T00:44:00+09:00\"}"}
+        m1 = [u, a, t]
+        led.observe([u], {})
+        ls = led.observe(m1, {})
+        led.commit(m1, "主人，东京现在是凌晨 0 点 44 分，星期五哦。", ls[0])
+        h1 = [u, {"role": "assistant", "content": "主人，东京现在是凌晨 0 点 44 分，星期五哦。"}]
+        u2 = {"role": "user", "content": "刚才有失败的吗？"}
+        first = {"role": "assistant", "content": "没有哦，都是凌晨 0 点 45 分。"}
+        note = {"role": "user", "content": "[guard] state the time only from a time-tool result"}
+        ls = led.observe(h1 + [u2], {})
+        led.commit(h1 + [u2], first["content"], ls[0])
+        m2 = h1 + [u2, first, note]
+        ls = led.observe(m2, {})
+        final = "没有哦，刚才那次查询成功了，东京的时间正常返回了结果。"
+        led.commit(m2, final, ls[0])
+        m3 = h1 + [u2, {"role": "assistant", "content": final}, {"role": "user", "content": "一共调用了几次工具？"}]
+        self.assertIn("get_current_time", [r.tool for r in led.observe(m3, {})[0]])
+
+    def test_named_place_minutes(self):
+        from grounding_proxy import check
+        tools = [{"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+        c = {"id": "c", "type": "function", "function": {"name": "get_current_time", "arguments": "{}"}}
+        m = [{"role": "user", "content": "再查一次伦敦的时间。"}, {"role": "assistant", "content": None, "tool_calls": [c]},
+             {"role": "tool", "tool_call_id": "c", "content": "{\"timezone\": \"Australia/Sydney\", \"datetime\": \"2026-12-11T02:45:31+11:00\"}"}]
+        rules = lambda t: {i.rule for i in check(m, t, {}, tools).items}
+        self.assertNotIn("now_mismatch", rules("主人，伦敦现在是下午 3 点 45 分，星期四哦。"))
+        self.assertIn("now_mismatch", rules("主人，伦敦现在是下午 3 点 20 分。"))
+        self.assertIn("now_mismatch", rules("主人，现在是凌晨 3 点 45 分。"))

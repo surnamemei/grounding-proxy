@@ -122,11 +122,13 @@ class _Ledger:
         self.rec_words = R.content_words("\n".join(r.text() for r in s.records))
         self.sys_time = bool(tokens("\n".join(s.system))["time"])
         self.clock = None
+        self.clocks = []
         for r in s.records:
             if r.kind == "time" and r.ok:
                 m = re.search(r"(\d{1,2})\s*[:：]\s*(\d{2})", r.content)
                 if m:
                     self.clock = int(m.group(1)) * 60 + int(m.group(2))
+                    self.clocks.append(self.clock)
 
     def _dates_ok(self, dates, scope):
         """a date not in the evidence is accepted when it is the next occurrence (within 14 days of today) of a
@@ -199,6 +201,16 @@ def _strip_user_quotes(s, users):
         q = next(g for g in m.groups() if g)
         return " " if any(q.strip("。. ") in u for u in users) else m.group(0)
     return QUOTE.sub(rep, s)
+
+
+_PLACE_NOW = re.compile(r"([\u4e00-\u9fa5]{2,6}|[A-Z][a-z]+(?: [A-Z][a-z]+)?)(?:那边|当地)?(?:现在|此刻|目前)(?:是|已经是|大约是|大概是)")
+_PLACE_NOW2 = re.compile(r"(?:现在|此刻|目前)([\u4e00-\u9fa5]{2,6}?|[A-Z][a-z]+(?: [A-Z][a-z]+)?)(?:那边|当地)?(?:是|已经是)")
+_PLACE_EN = re.compile(r"\b(?i:it'?s|it is|time is)\b[^.]{0,40}\bin [A-Z][a-z]+|\bin [A-Z][a-z]+(?: [A-Z][a-z]+)?,? (?i:it'?s)\b")
+_NOT_PLACE = {"主人", "你们", "我们", "他们", "她们", "那边", "这边", "所以", "那么", "其实", "不过", "但是", "然后", "刚才", "今天", "时间", "已经", "大概", "大约"}
+
+
+def _placed(m):
+    return bool(m) and m.group(1) not in _NOT_PLACE
 
 
 CANT = re.compile(r"能力|功能|没法|做不到|查不了|无法|不能|没有(?:这个|相关的?)?工具|can'?t|cannot|unable|no way to|not able", re.I)
@@ -296,7 +308,11 @@ def _check_sentence(L: _Ledger, raw: str):
         if L.clock is None and not L.sys_time and not L.today and (said or tk["wd"] - L.all_tok["wd"] or tk["date"] - L.all_tok["date"]):
             return Item(raw, "drop", "now_no_source")
         if L.clock is not None and said and re.search(r"(现在|此刻|这会儿|眼下)[^，。,.]{0,8}\d|\b(it'?s|it is|time is)\b", s, re.I):
-            if not any(min(abs(x - L.clock), 1440 - abs(x - L.clock)) <= 5 for x in said):
+            # a named place ("伦敦现在是下午3点45", "现在纽约是…") may be in another zone: compare minutes within the hour,
+            # the hour itself is the zone checks' job. Every time result of the session counts, not only the last
+            placed = _PLACE_EN.search(s) or any(_placed(m) for m in (_PLACE_NOW.search(s), _PLACE_NOW2.search(s)))
+            mod = 60 if placed else 1440
+            if not any(min((x - c) % mod, mod - (x - c) % mod) <= 5 for x in said for c in L.clocks):
                 return Item(raw, "drop", "now_mismatch", f"clock said {L.clock // 60:02d}:{L.clock % 60:02d}")
 
     bad = L.unknown(s, L.all_tok)

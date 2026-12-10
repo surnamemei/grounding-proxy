@@ -250,6 +250,10 @@ class Ledger:
         pre = [_norm(m.get("content")) for m in messages[last_user + 1:] if m.get("role") == "assistant" and m.get("tool_calls")]
         pre = [x for x in pre if x]
         chains = [ch] + ([base + ["a:" + _norm(sep.join(pre + [t]))] for sep in ("", " ")] if pre else [])
+        # a client guard that asks again inside the turn adds a reply and a user note the stored history won't have
+        # (OLV's own guard, rule G1): file under the transcript without that pair too
+        if len(base) >= 3 and base[-1].startswith("u:") and base[-2].startswith("a:") and base[-3].startswith("u:"):
+            chains += [c[:-3] + c[-1:] for c in list(chains)]
         with self.lock:
             for c in chains:
                 for k in _keys(c, session):
