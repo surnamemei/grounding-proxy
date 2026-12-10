@@ -1,6 +1,6 @@
 """OpenAI-compatible HTTP proxy (standard library only). Point your app's base_url here; requests go to --upstream.
 
-POST /v1/chat/completions:
+POST /v1/chat/completions (OpenAI) and POST /v1/messages (Anthropic; see anthropic.py), same modes:
   mode "log"     : nothing is changed; the gate and reply check run and their findings go to the log
   mode "enforce" : the evidence envelope is added to the request; a gated tool call or a reply that contradicts the
                    receipts gets one retry with a note; a call still gated becomes a confirmation question
@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import anthropic as A
 from . import guard
 from .ledger import Ledger
 
@@ -116,6 +117,12 @@ def make_handler(st: Settings):
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
             data = self.rfile.read(n) if n else b""
+            if self.path.split("?")[0].rstrip("/").endswith("/v1/messages"):
+                try:
+                    a = json.loads(data or b"{}")
+                except Exception:
+                    return self._forward_raw("POST", data)
+                return self._anthropic(a, data)
             if not self.path.rstrip("/").endswith("/chat/completions"):
                 return self._forward_raw("POST", data)
             try:
@@ -149,6 +156,40 @@ def make_handler(st: Settings):
             resp = self._up(json.dumps(dict(body, stream=False), ensure_ascii=False).encode("utf-8"))
             return (getattr(resp, "status", None) or resp.code), resp.read(), resp
 
+        def _decide(self, body, sent, msg, ls, declare, call):
+            """the enforce decision for one upstream answer. call(openai body) -> (status, message, response object).
+            returns (final message, response object of an accepted retry or None)"""
+            f, note, cleaned = guard.review(body, msg, st.cfg, ls, declare)
+            row = {"model": body.get("model"), "findings": f, "reply": msg.get("content"),
+                   "added_chars": len(json.dumps(sent.get("messages"), ensure_ascii=False)) - len(json.dumps(body.get("messages"), ensure_ascii=False))}
+            final, used = (dict(msg, content=cleaned) if msg.get("content") is not None else msg), None
+            if note and st.retry:
+                row["retry_note"] = note
+                s2, m2, x2 = call(guard.retry_body(sent, msg, note))
+                if s2 == 200:
+                    f2, _note2, cleaned2 = guard.review(body, m2, st.cfg, ls, declare)
+                    row["after_retry"] = f2
+                    if m2.get("content") is not None:
+                        m2 = dict(m2, content=cleaned2)
+                    if m2.get("tool_calls") and f2["blocked_calls"]:
+                        m2 = {"role": "assistant", "content": guard.ask_instead(body, f2)}
+                    if m2.get("tool_calls") or (m2.get("content") or "").strip():
+                        final, used = m2, x2
+                    else:       # an empty retry is worse than the first answer (live run v12)
+                        row["empty_retry"] = True
+                        if f["blocked_calls"]:
+                            final = {"role": "assistant", "content": guard.ask_instead(body, f)}
+                elif f["blocked_calls"]:
+                    final = {"role": "assistant", "content": guard.ask_instead(body, f)}
+            elif note and f["blocked_calls"]:
+                final = {"role": "assistant", "content": guard.ask_instead(body, f)}
+            if note or f["logged"] or f.get("header") is None and declare and not msg.get("tool_calls"):
+                row["final_reply"] = final.get("content")
+                st.log(row)
+            if not final.get("tool_calls") and final.get("content"):
+                st.ledger.commit(body.get("messages") or [], final["content"], ls[0], session=self._sid())
+            return final, used
+
         def _enforce(self, body, data):
             stream = bool(body.get("stream"))
             try:
@@ -159,38 +200,16 @@ def make_handler(st: Settings):
                 if status != 200:
                     return self._send(status, raw, resp.headers.get("Content-Type") or "application/json")
                 j = json.loads(raw)
-                msg = _msg(j)
-                f, note, cleaned = guard.review(body, msg, st.cfg, ls, declare)
-                row = {"model": body.get("model"), "findings": f, "reply": msg.get("content"),
-                       "added_chars": len(json.dumps(sent.get("messages"), ensure_ascii=False)) - len(json.dumps(body.get("messages"), ensure_ascii=False))}
-                final = dict(msg, content=cleaned) if msg.get("content") is not None else msg
-                if note and st.retry:
-                    row["retry_note"] = note
-                    s2, raw2, _ = self._call(guard.retry_body(sent, msg, note))
-                    if s2 == 200:
-                        j2 = json.loads(raw2)
-                        m2 = _msg(j2)
-                        f2, _note2, cleaned2 = guard.review(body, m2, st.cfg, ls, declare)
-                        row["after_retry"] = f2
-                        if m2.get("content") is not None:
-                            m2 = dict(m2, content=cleaned2)
-                        if m2.get("tool_calls") and f2["blocked_calls"]:
-                            m2 = {"role": "assistant", "content": guard.ask_instead(body, f2)}
-                        if m2.get("tool_calls") or (m2.get("content") or "").strip():
-                            final, j = m2, j2
-                        else:       # an empty retry is worse than the first answer (live run v12)
-                            row["empty_retry"] = True
-                            if f["blocked_calls"]:
-                                final = {"role": "assistant", "content": guard.ask_instead(body, f)}
-                    elif f["blocked_calls"]:
-                        final = {"role": "assistant", "content": guard.ask_instead(body, f)}
-                elif note and f["blocked_calls"]:
-                    final = {"role": "assistant", "content": guard.ask_instead(body, f)}
-                if note or f["logged"] or f.get("header") is None and declare and not msg.get("tool_calls"):
-                    row["final_reply"] = final.get("content")
-                    st.log(row)
-                if not final.get("tool_calls") and final.get("content"):
-                    st.ledger.commit(body.get("messages") or [], final["content"], ls[0], session=self._sid())
+
+                def call(ob):
+                    s2, raw2, _ = self._call(ob)
+                    if s2 != 200:
+                        return s2, None, None
+                    j2 = json.loads(raw2)
+                    return s2, _msg(j2), j2
+                final, used = self._decide(body, sent, _msg(j), ls, declare, call)
+                if used is not None:
+                    j = used
                 ch = dict((j.get("choices") or [{}])[0])
                 ch["message"] = final
                 ch["finish_reason"] = "tool_calls" if final.get("tool_calls") else "stop"
@@ -203,6 +222,101 @@ def make_handler(st: Settings):
                 if stream:
                     return self._log_stream(body, data, check=False)
                 return self._forward_raw("POST", data)
+
+        # ---- Anthropic Messages format ----------------------------------------------------------------------------
+        def _observe(self, body, msg, stream=False):
+            """log mode: review a finished answer, keep the ledger, log findings"""
+            ls = st.ledger.observe(body.get("messages") or [], st.cfg, session=self._sid())
+            f, note, _ = guard.review(body, msg, st.cfg, ls)
+            if not msg.get("tool_calls") and msg.get("content"):
+                st.ledger.commit(body.get("messages") or [], msg["content"], ls[0], session=self._sid())
+            if note or f["logged"] or st.log_all:
+                row = {"model": body.get("model"), "findings": f, "would_retry": bool(note), "reply": msg.get("content")}
+                if stream:
+                    row["stream"] = True
+                st.log(row)
+
+        def _anthropic(self, a, data):
+            try:
+                body, idx = A.to_openai(a)
+            except Exception as e:
+                st.log({"error": repr(e)})
+                return self._forward_raw("POST", data)
+            stream = bool(a.get("stream"))
+            if st.mode == "log":
+                if stream:
+                    return self._a_log_stream(body, data)
+                resp = self._up(data)
+                raw = resp.read()
+                status = getattr(resp, "status", None) or resp.code
+                if status == 200:
+                    try:
+                        self._observe(body, A.msg_of(json.loads(raw)))
+                    except Exception as e:
+                        st.log({"error": repr(e)})
+                return self._send(status, raw, resp.headers.get("Content-Type") or "application/json")
+            # enforce and gate: ask upstream without streaming, send the checked answer (as a stream if asked)
+            try:
+                ls = st.ledger.observe(body.get("messages") or [], st.cfg, session=self._sid())
+                sent = guard.with_envelope(body, st.cfg, st.envelope_at, ls) if st.envelope else body
+
+                def call(ob):
+                    ab = A.carry(a, idx, body["messages"], ob["messages"])
+                    resp = self._up(json.dumps(ab, ensure_ascii=False).encode("utf-8"))
+                    s2, raw2 = (getattr(resp, "status", None) or resp.code), resp.read()
+                    if s2 != 200:
+                        return s2, raw2, resp
+                    r2 = json.loads(raw2)
+                    return s2, A.msg_of(r2), r2
+                status, first, r = call(sent)
+                if status != 200:
+                    return self._send(status, first, r.headers.get("Content-Type") or "application/json")
+                if st.mode == "gate":
+                    final, used = self._gate_after(body, first, ls), None
+                else:
+                    final, used = self._decide(body, sent, first, ls, False, call)   # message and response are used only on 200
+                out = A.put_msg(used if used is not None else r, final)
+                if stream:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    for x in A.sse(out):
+                        self.wfile.write(x)
+                    self.wfile.flush()
+                    return
+                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), extra={"X-Grounding-Proxy": "checked"})
+            except Exception as e:      # fail open
+                st.log({"error": repr(e)})
+                if stream:
+                    return self._a_log_stream(body, data, check=False)
+                return self._forward_raw("POST", data)
+
+        def _a_log_stream(self, body, data, check=True):
+            resp = self._up(data)
+            status = getattr(resp, "status", None) or resp.code
+            if status != 200:
+                return self._send(status, resp.read(), resp.headers.get("Content-Type") or "application/json")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            rd = A.StreamReader()
+            try:
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    self.wfile.write(line)
+                    self.wfile.flush()
+                    rd.feed(line)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            if check:
+                try:
+                    self._observe(body, rd.message(), stream=True)
+                except Exception as e:
+                    st.log({"error": repr(e)})
 
         def _emit_stream(self, j):
             self.send_response(200)

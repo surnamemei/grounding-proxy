@@ -1,6 +1,6 @@
 # Quote or Quiet（grounding-proxy）
 
-助手说"好的，提醒设好了"，可它真的调用工具了吗？你只是问清单上有什么，它是不是顺手删了一条？**grounding-proxy** 夹在应用和任何 OpenAI 兼容模型之间，让助手说的话和做的事都对得上对话里真实的工具记录。
+助手说"好的，提醒设好了"，可它真的调用工具了吗？你只是问清单上有什么，它是不是顺手删了一条？**grounding-proxy** 夹在应用和任何 OpenAI 兼容或 Anthropic 格式的模型之间，让助手说的话和做的事都对得上对话里真实的工具记录。
 
 - **不带模型，没有依赖**：纯 Python 标准库，任何 CPU 都能跑，不占显存。模型放在哪里都行：llama.cpp、Ollama、LM Studio、vLLM、OpenAI……
 - **应用不用改**：把 `base_url` 指向代理即可，它读的就是本来就经过它的工具调用和返回。
@@ -116,6 +116,8 @@ grounding-proxy --upstream http://127.0.0.1:11434/v1                  # Ollama�
 grounding-proxy --upstream http://127.0.0.1:8080/v1 --mode enforce    # llama.cpp
 grounding-proxy --upstream http://127.0.0.1:8080/v1 --mode gate --ledger-file ledger.db
 ```
+
+Anthropic Messages 格式也支持：`POST /v1/messages` 同样有三种模式。上游指向 Anthropic 格式的服务（例如 `--upstream https://api.anthropic.com`），客户端的 `base_url` 改成 `http://127.0.0.1:8088`，`x-api-key` 和 `anthropic-version` 会原样转发。检查时把请求读成 OpenAI 的形状；代理加的内容（工具结果前的状态行、用户文字后的证据说明、重答提示）再写回原请求的副本，所以图片、`cache_control` 和思考块都原样保留。enforce 和 gate 模式下，流式请求会先不流式地问上游，再按 Messages 事件流发回。上面的实测都用 OpenAI 格式；Messages 这条路径目前只有单元测试和对脚本化上游的端到端测试。
 
 应用里把 `base_url` 改成 `http://127.0.0.1:8088/v1`。工具类型可以在工具定义里用 `x-grounding` 指定，见 [README.md](README.md)。
 

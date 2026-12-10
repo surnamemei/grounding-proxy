@@ -1,6 +1,6 @@
 # Quote or Quiet (grounding-proxy)
 
-Your assistant says "Done, reminder set", but did it call the tool? Did it just delete a to-do because you asked what was on the list? **grounding-proxy** sits between your app and any OpenAI-compatible model and keeps the assistant's words and actions tied to what the conversation's tool calls actually show.
+Your assistant says "Done, reminder set", but did it call the tool? Did it just delete a to-do because you asked what was on the list? **grounding-proxy** sits between your app and any OpenAI-compatible or Anthropic-format model and keeps the assistant's words and actions tied to what the conversation's tool calls actually show.
 
 - **Zero model, zero dependencies.** Pure Python standard library, runs on any CPU, never touches the GPU. Your model stays wherever it is: llama.cpp, Ollama, LM Studio, vLLM, OpenAI, …
 - **No app changes.** Point your app's `base_url` at the proxy. It reads the tool calls and tool results that already flow through it.
@@ -84,6 +84,19 @@ grounding-proxy --upstream http://127.0.0.1:8080/v1 --mode gate --ledger-file le
 from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8088/v1", api_key="...")   # the key is forwarded upstream
 ```
+
+The Anthropic Messages format works the same way: `POST /v1/messages` gets the same three modes. Point the upstream at an Anthropic-format server and the client's `base_url` at the proxy:
+
+```bash
+grounding-proxy --upstream https://api.anthropic.com --mode enforce
+```
+
+```python
+import anthropic
+client = anthropic.Anthropic(base_url="http://127.0.0.1:8088")         # x-api-key and anthropic-version are forwarded
+```
+
+The checks read the request in the OpenAI shape; what the proxy adds (status lines on tool results, evidence notes after the user's text, a retry note) is written back into a copy of the original request, so images, `cache_control` and thinking blocks pass through unchanged. In enforce and gate modes a streaming request is answered without streaming upstream and sent back as a Messages event stream. The live evaluations above used the OpenAI format only; the Messages path is covered by unit and end-to-end tests against a scripted upstream.
 
 Findings go to `grounding-proxy.jsonl`. Options: `--envelope on|off|auto`, `--envelope-at user|system` (default `user` keeps the system prompt stable for prompt caches), `--no-retry`, `--config tools.json`, `--no-log-text`, `--ledger-file`, `--ledger-ttl-days`.
 
