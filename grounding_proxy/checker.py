@@ -283,6 +283,8 @@ def _check_sentence(L: _Ledger, raw: str):
         return Item(raw, "keep")
 
     pm = R.PROMISE.search(s)
+    if pm and pm.group(0).startswith("让我") and re.search(r"(?:主人|你|您|他|她)[^，。,.]{0,6}$", s[:pm.start()]):
+        pm = None           # "主人第一次让我查时间是在…": the user had it check, in the past
     if pm and not question and not cond and not negated:
         look = re.search(r"看|查|翻|找|瞧|瞄|check|look|see|find|search|moment|sec|hang on", pm.group(0), re.I)
         if look and not sess.current:

@@ -235,7 +235,8 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
         if not any(r.rid in ledger_state[2] for r in real):
             turn_now = sum(1 for m in messages if m.get("role") == "user")
             scope = real if CALLS_ALL.search(text) else [r for r in real if r.turn == turn_now - 1]
-            ns = [_num(next(g for g in m.groups() if g)) for m in CALLS_N.finditer(text)]    # "each once, twice in all": the largest
+            ns = [_num(next(g for g in m.groups() if g)) for m in CALLS_N.finditer(text)    # "each once, twice in all": the largest
+                  if not re.search(r"(?:各|每个|每次|每[个座]城市|分别)[^，。,.]{0,3}$", text[max(0, m.start() - 6):m.start()])]   # "各调用了1次": per item
             n = max(ns) if ns else 0 if CALLS_ZERO.search(text) else 1 if CALLS_ONE.search(text) else None
             if n is None and not real and CALLED_ANY.search(text):    # "那次我调用了转换时间的工具" with no call all session
                 n, scope = 1, real

@@ -636,3 +636,23 @@ class PetGuardRetryTest(unittest.TestCase):
         self.assertNotIn("now_mismatch", rules("主人，伦敦现在是下午 3 点 45 分，星期四哦。"))
         self.assertIn("now_mismatch", rules("主人，伦敦现在是下午 3 点 20 分。"))
         self.assertIn("now_mismatch", rules("主人，现在是凌晨 3 点 45 分。"))
+
+
+class PetShadowE650Test(unittest.TestCase):
+    """live pet pass on e650736: '各调用了1次' read as one call in all; '主人第一次让我查时间是…' read as a promise;
+    '我去查一下哦' with no call missed"""
+
+    def test_per_item_count(self):
+        import re
+        from grounding_proxy import guard
+        t = "我各调用了1次工具哦，东京一次、首尔一次。"
+        ns = [m for m in guard.CALLS_N.finditer(t) if not re.search(r"(?:各|每个|每次|分别)[^，。,.]{0,3}$", t[max(0, m.start() - 6):m.start()])]
+        self.assertEqual(ns, [])
+
+    def test_promise_forms(self):
+        from grounding_proxy import check
+        tools = [{"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+        m = [{"role": "user", "content": "现在呢？"}]
+        rules = lambda t: {i.rule for i in check(m, t, {}, tools).items}
+        self.assertIn("promise_no_record", rules("主人，我去查一下哦。"))
+        self.assertNotIn("promise_no_record", rules("主人第一次让我查时间是在凌晨2点50分。"))
