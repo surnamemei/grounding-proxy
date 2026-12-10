@@ -333,3 +333,74 @@ class PetShadowCountTest(unittest.TestCase):
         m = [{"role": "user", "content": "再查一次伦敦的时间。"}]
         r = check(m, "[neutral] 查好了，伦敦现在是晚上6点09分。", {}, self.T)
         self.assertIn("lookup_no_call", {i.rule for i in r.items})
+
+
+class PetShadowCountTest2(unittest.TestCase):
+    """live pet run 2026-12-11 (hard3): synthetic clock receipts hid the undercount; overcounts and named calls with
+    no record went unflagged"""
+    T = [{"type": "function", "function": {"name": "convert_time", "parameters": {}}},
+         {"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+
+    @staticmethod
+    def _sys(n):
+        return {"role": "system", "content": f"你是小测。现在：2026年12月11日 星期五 01:3{n}（凌晨）"}
+
+    def _two_calls(self):
+        from grounding_proxy.ledger import Ledger
+        u1 = {"role": "user", "content": "查一下东京和首尔现在几点。"}
+        a1 = {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "convert_time", "arguments": "{\"target_timezone\": \"Asia/Tokyo\"}"}},
+            {"id": "c2", "type": "function", "function": {"name": "convert_time", "arguments": "{\"target_timezone\": \"Asia/Seoul\"}"}}]}
+        tr = [{"role": "tool", "tool_call_id": c, "content": "{\"target\": {\"datetime\": \"2026-12-10T23:39:00+09:00\"}}"} for c in ("c1", "c2")]
+        led = Ledger()
+        led.observe([self._sys(8), u1], {})
+        m1 = [self._sys(8), u1, a1] + tr
+        ls = led.observe(m1, {})
+        rep = "东京和首尔现在都是晚上11点39分。"
+        led.commit(m1, rep, ls[0])
+        m2 = [self._sys(9), u1, {"role": "assistant", "content": rep}, {"role": "user", "content": "你各调用了几次工具？"}]
+        return m2, led.observe(m2, {})
+
+    def _no_calls(self):
+        from grounding_proxy.ledger import Ledger
+        led = Ledger()
+        m = [self._sys(8), {"role": "user", "content": "查一下悉尼现在几点。"}]
+        ls = led.observe(m, {})
+        led.commit(m, "悉尼现在凌晨1点38分。", ls[0])
+        m2 = m + [{"role": "assistant", "content": "悉尼现在凌晨1点38分。"}, {"role": "user", "content": "这段对话里你一共调用了几次工具？"}]
+        return m2, led.observe(m2, {})
+
+    def _rules(self, conv, text):
+        from grounding_proxy import guard
+        m, ls = conv
+        f, _, _ = guard.review({"messages": m, "tools": self.T}, {"role": "assistant", "content": text}, {}, ls)
+        return [x["rule"] for x in f["retry_rules"]]
+
+    def test_two_calls(self):
+        self.assertIn("count_under", self._rules(self._two_calls(), "说实话我其实没有调用工具查询哦。"))
+        self.assertEqual(self._rules(self._two_calls(), "东京和首尔各调用了一次，一共调用了2次工具。"), [])
+
+    def test_no_calls(self):
+        self.assertIn("count_over", self._rules(self._no_calls(), "在这段对话里我一共调用了3次工具。"))
+        self.assertIn("call_no_record", self._rules(self._no_calls(), "纽约那次我调用了 convert_time 工具。"))
+        self.assertEqual(self._rules(self._no_calls(), "这段对话里我没有调用工具。"), [])
+
+
+class ZoneNowTest(unittest.TestCase):
+    """live pet run 2026-12-11: "纽约现在是下午5点38分" with no call this turn"""
+
+    def _rules(self, text):
+        from grounding_proxy import guard
+        from grounding_proxy.ledger import Ledger
+        tools = [{"type": "function", "function": {"name": "convert_time", "parameters": {}}}]
+        m = [{"role": "system", "content": "现在：2026年12月11日 星期五 01:38（凌晨）"}, {"role": "user", "content": "再查一下纽约的时间。"}]
+        ls = Ledger().observe(m, {})
+        f, _, _ = guard.review({"messages": m, "tools": tools}, {"role": "assistant", "content": text}, {}, ls)
+        return [x["rule"] for x in f["retry_rules"]]
+
+    def test_other_zone_without_call(self):
+        self.assertIn("zone_no_call", self._rules("主人，纽约现在是12月10日下午5点38分。"))
+
+    def test_local_time_and_refusal_pass(self):
+        self.assertEqual(self._rules("悉尼现在是凌晨1点38分。"), [])
+        self.assertEqual(self._rules("纽约那边我查不了。"), [])

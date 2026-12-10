@@ -11,6 +11,8 @@ import re
 from . import envelope
 from .checker import check
 from .gate import Gate
+from .receipts import text_of
+from .tokens import tokens
 
 RETRY_RULES = {"did_no_record", "did_failed", "lookup_no_call", "now_no_source", "now_mismatch", "promise_no_record"}
 
@@ -35,6 +37,9 @@ WHY = {
     "lookup_no_call": {"en": "it says something was checked, but no tool was called in this turn", "zh": "说查过了，但本轮没有调用工具"},
     "now_no_source": {"en": "it states the current time, but no clock was given", "zh": "说了现在的时间，但没有时间来源"},
     "now_mismatch": {"en": "the time it states differs from the clock", "zh": "说的时间和时钟对不上"},
+    "zone_no_call": {"en": "it states the current time somewhere else without a time tool call in this turn", "zh": "说了别处现在的时间，但本轮没有调用时间工具"},
+    "count_over": {"en": "it says more tool calls were made than the receipts show", "zh": "说的工具调用次数比回执里多"},
+    "call_no_record": {"en": "it names a tool call that is not in the receipts", "zh": "说调用了某个工具，但回执里没有这次调用"},
     "count_under": {"en": "it says fewer tool calls were made than the receipts show (see the receipts for that turn)",
                     "zh": "说的工具调用次数比回执里少（看那一轮的回执）"},
     "failed_once": {"en": "the last call failed and was made only once in this turn; if the user asked for a retry, call it again now, otherwise say it failed and was not retried",
@@ -124,6 +129,21 @@ CALLS_ZERO = re.compile(r"(?:没有|没|并没有|一次都没)(?:单独|额外)
                         r"\bdid(?:n'?t| not) (?:call|use) (?:any |a )?tools?\b|\bno tool calls?\b", re.I)
 CALLS_ONE = re.compile(r"(?:只|就|仅)(?:调用|用|使用|查)了?(?:一次|1 ?次)|就一次|\bonly (?:once|one (?:tool )?call)\b|\bjust once\b", re.I)
 CALLS_ALL = re.compile(r"这段对话|这次对话|这一段|整个对话|一共|总共|\bin (?:this|the whole) conversation\b|\bin total\b|\bso far\b", re.I)
+CALLS_N = re.compile(r"调用了?(?:工具)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:用|使用)了?工具\s*(\d+|[一二两三四五六七八九十])\s*次|"
+                     r"(\d+|[一二两三四五六七八九十])\s*次(?:工具)?调用|\bcalled (?:the |a )?tools? (\d+|two|three|four|five) times\b", re.I)
+CALL_NAMED = re.compile(r"(?:调用了|用了|使用了)\s*`?([A-Za-z_][\w.]*)`?|\bi (?:called|used) `?([a-z_][\w.]*)`?", re.I)
+_NUMS = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+         "two": 2, "three": 3, "four": 4, "five": 5}
+
+
+def _num(x):
+    return int(x) if str(x).isdigit() else _NUMS.get(str(x).lower(), 0)
+
+
+ZONE_NOW = re.compile(r"([\u4e00-\u9fa5]{2,6}|[A-Z][a-z]+(?: [A-Z][a-z]+)?)(?:那边|当地)?(?:现在|此刻|目前)(?:是|已经是|大约是|大概是)")
+NOT_PLACE = {"主人", "你们", "我们", "他们", "她们", "那边", "这边", "所以", "那么", "其实", "不过", "但是", "然后", "刚才", "今天"}
+
+
 RETRIED = re.compile(r"both|twice|two attempts|second (?:attempt|try)|(?:failed|tried) (?:it )?again|again (?:failed|returned)|retried|"
                      r"retry (?:also|failed)|tried (?:it )?once more|两次|再次(?:失败|尝试)|又(?:失败|试)|重试(?:后|了|也)|再试(?:了|一次也)", re.I)
 
@@ -186,14 +206,37 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
                 f["logged"].append({"rule": "failed_once", "text": "reply says it could not check; no retry"})
             elif tries == 1:
                 hits.append(type("X", (), {"rule": "failed_once", "text": last.tool})())
-        # fewer calls claimed than on record: "I only called the tool once" after two calls in the turn before
-        if not any(r.rid in ledger_state[2] for r in receipts):
-            n = 0 if CALLS_ZERO.search(text) else 1 if CALLS_ONE.search(text) else None
-            if n is not None:
-                turn_now = sum(1 for m in messages if m.get("role") == "user")
-                scope = receipts if CALLS_ALL.search(text) else [r for r in receipts if r.turn == turn_now - 1]
-                if len(scope) > n:
-                    hits.append(type("X", (), {"rule": "count_under", "text": f"{len(scope)} on record"})())
+        # call counts and named calls against the ledger: "I only called the tool once" after two calls, "I called it
+        # three times" after none, "I used convert_time" with no such call (live pet runs; the client resends only
+        # text, so the model cannot see its earlier calls). Synthetic clock receipts do not count as calls.
+        real = [r for r in receipts if r.tool != "clock"]
+        if not any(r.rid in ledger_state[2] for r in real):
+            turn_now = sum(1 for m in messages if m.get("role") == "user")
+            scope = real if CALLS_ALL.search(text) else [r for r in real if r.turn == turn_now - 1]
+            ns = [_num(next(g for g in m.groups() if g)) for m in CALLS_N.finditer(text)]    # "each once, twice in all": the largest
+            n = max(ns) if ns else 0 if CALLS_ZERO.search(text) else 1 if CALLS_ONE.search(text) else None
+            if n is not None and n < len(scope):
+                hits.append(type("X", (), {"rule": "count_under", "text": f"{len(scope)} on record"})())
+            elif n is not None and n > len(scope):
+                hits.append(type("X", (), {"rule": "count_over", "text": f"{len(scope)} on record"})())
+            for name in CALL_NAMED.findall(text):
+                name = next(x for x in name if x)
+                if tools and not any(r.tool == name for r in real) and any(((t.get("function") or {}).get("name") or t.get("name")) == name
+                                                                           for t in tools if isinstance(t, dict)):
+                    hits.append(type("X", (), {"rule": "call_no_record", "text": name})())
+                    break
+        # the time somewhere else with no call this turn: "纽约现在是下午5点38分" after no lookup, off the system clock
+        # by more than 5 minutes (live pet run: three cities answered from nothing, two of them wrong)
+        if not any(r.rid in ledger_state[2] for r in real) and tools and any(
+                "time" in (((t.get("function") or {}).get("name") or t.get("name") or "").lower()) for t in tools if isinstance(t, dict)):
+            sys_t = tokens("\n".join(text_of(m.get("content")) for m in messages if m.get("role") in ("system", "developer")))["time"]
+            for mz in ZONE_NOW.finditer(text):
+                if mz.group(1) in NOT_PLACE:
+                    continue
+                said = tokens(text[mz.start():mz.start() + 40].split("。")[0])["time"]
+                if said and sys_t and not any(min(abs(x - y), 1440 - abs(x - y)) <= 5 for x in said for y in sys_t):
+                    hits.append(type("X", (), {"rule": "zone_no_call", "text": mz.group(0) + "..."})())
+                    break
         # same for an action: it failed or got no clear answer, was tried once, and nothing later in the turn did it
         # (live runs: one 503 on create_ticket, then "both attempts failed")
         for i, w in enumerate(cur):
