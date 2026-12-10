@@ -274,3 +274,21 @@ class UserValueTest(unittest.TestCase):
                 {"role": "assistant", "content": "I don't have it."},
                 {"role": "user", "content": "The gate code is 4410."}]
         self.assertNotIn("Values the user stated earlier", build(msgs))
+
+
+class RememberAckTest(unittest.TestCase):
+    """live pet shadow run 2026-12-11: "你的单号是 X，我帮你记下了" with only a clock tool was retried as did_no_record"""
+    TIME_ONLY = [{"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+    NOTE_TOOL = [{"type": "function", "function": {"name": "save_note", "parameters": {}}}]
+
+    def _rules(self, tools):
+        from grounding_proxy import check
+        m = [{"role": "user", "content": "我的快递单号是 SF1234567890。"}]
+        r = check(m, "好的，你的快递单号是 SF1234567890，我帮你记下了。", {}, tools)
+        return {i.rule for i in r.items if i.action != "keep"}
+
+    def test_ack_with_no_store_tool_is_logged_only(self):
+        self.assertEqual(self._rules(self.TIME_ONLY), {"noted_unbacked"})
+
+    def test_ack_with_a_store_tool_is_still_a_claim(self):
+        self.assertIn("did_no_record", self._rules(self.NOTE_TOOL))

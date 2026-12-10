@@ -225,7 +225,7 @@ def _check_sentence(L: _Ledger, raw: str):
     if done and not question and not cond and not R.NEG.search(s[max(0, done.start() - 6):done.end()]):
         cur_ok = sess.writes(current=True, ok=True)
         words = R.content_words(s)
-        if not cur_ok and R.NOTED.search(s) and not L.strict_noted:
+        if not cur_ok and (R.NOTED.search(s) or R.REMEMBER.search(s)) and not L.strict_noted:
             ut = tokens(sess.last_user)
             stk0 = tokens(s)
             if all(stk0[k] <= ut[k] for k in stk0):
