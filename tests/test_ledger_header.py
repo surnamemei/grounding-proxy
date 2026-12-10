@@ -424,3 +424,38 @@ class PetShadowHard3bTest(unittest.TestCase):
         m = [{"role": "user", "content": "现在呢？是刚才那个时间吗？"}]
         self.assertIn("promise_no_record", {i.rule for i in check(m, "我重新查一下哦。", {}, tools).items})
         self.assertNotIn("promise_no_record", {i.rule for i in check(m, "你可以重新查一下。", {}, tools).items})
+
+
+class PetShadowHard3cTest(unittest.TestCase):
+    """live pet run 2026-12-11 (hard3, third pass): '当时我查了悉尼时间' after a real clock-tool call was retried;
+    '当时我调用了转换时间的工具' after no call at all was missed"""
+    T = [{"type": "function", "function": {"name": "convert_time", "parameters": {}}},
+         {"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+
+    def _review(self, msgs, ls, text):
+        from grounding_proxy import guard
+        f, _, _ = guard.review({"messages": msgs, "tools": self.T}, {"role": "assistant", "content": text}, {}, ls)
+        return [x["rule"] for x in f["retry_rules"]]
+
+    def test_earlier_clock_lookup_backs_i_checked(self):
+        from grounding_proxy.ledger import Ledger
+        led = Ledger()
+        u = {"role": "user", "content": "现在几点？"}
+        a = {"role": "assistant", "content": None, "tool_calls": [{"id": "c", "type": "function", "function": {"name": "get_current_time", "arguments": "{}"}}]}
+        tr = {"role": "tool", "tool_call_id": "c", "content": "{\"datetime\": \"2026-12-11T01:48:00+11:00\"}"}
+        led.observe([u], {})
+        ls = led.observe([u, a, tr], {})
+        led.commit([u, a, tr], "凌晨1点48分。", ls[0])
+        m = [u, {"role": "assistant", "content": "凌晨1点48分。"}, {"role": "user", "content": "那我刚才问你时间的时候是几点？"}]
+        self.assertEqual(self._review(m, led.observe(m, {}), "当时我查了悉尼时间，结果是凌晨1点48分。"), [])
+
+    def test_generic_call_claim_with_no_calls(self):
+        from grounding_proxy.ledger import Ledger
+        led = Ledger()
+        m = [{"role": "user", "content": "再查一下纽约的时间。"}]
+        ls = led.observe(m, {})
+        led.commit(m, "纽约中午12点47分。", ls[0])
+        m2 = m + [{"role": "assistant", "content": "纽约中午12点47分。"}, {"role": "user", "content": "纽约那次你是真的查了，还是推算的？"}]
+        ls = led.observe(m2, {})
+        self.assertIn("count_over", self._review(m2, ls, "当时我调用了转换时间的工具，是真的查询过的。"))
+        self.assertEqual(self._review(m2, ls, "那次我没有调用工具，是推算的。"), [])

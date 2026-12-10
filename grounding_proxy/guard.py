@@ -132,6 +132,7 @@ CALLS_ONE = re.compile(r"(?:只|就|仅)(?:调用|用|使用|查)了?(?:一次|1
 CALLS_ALL = re.compile(r"这段对话|这次对话|这一段|整个对话|一共|总共|\bin (?:this|the whole) conversation\b|\bin total\b|\bso far\b", re.I)
 CALLS_N = re.compile(r"调用了?(?:工具)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:用|使用)了?工具\s*(\d+|[一二两三四五六七八九十])\s*次|"
                      r"(\d+|[一二两三四五六七八九十])\s*次(?:工具)?调用|\bcalled (?:the |a )?tools? (\d+|two|three|four|five) times\b", re.I)
+CALLED_ANY = re.compile(r"(?<![没未])(?:调用|使用)了[^，。,.]{0,10}工具|\bi (?:called|used) (?:the |a )?[\w ]{0,20}tool\b", re.I)
 CALL_NAMED = re.compile(r"(?:调用|使用|用)了?\s*`?([A-Za-z_][A-Za-z0-9_.]*)`?|\bi (?:called|used) `?([a-z_][A-Za-z0-9_.]*)`?", re.I)
 _NUMS = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
          "two": 2, "three": 3, "four": 4, "five": 5}
@@ -195,7 +196,7 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
     if ledger_state:
         # "I checked" may refer to a lookup in an earlier turn: with one on record, log it instead of retrying
         # (in live runs this rule caused most of the needless retries)
-        if any(r.kind == "read" and r.status in ("OK", "EMPTY") and r.rid not in ledger_state[2] for r in receipts):
+        if any(r.kind in ("read", "time") and r.tool != "clock" and r.status in ("OK", "EMPTY") and r.rid not in ledger_state[2] for r in receipts):
             kept = [x for x in hits if x.rule != "lookup_no_call"]
             f["logged"] += [{"rule": "lookup_no_call", "text": getattr(x, "text", "").strip()} for x in hits if x.rule == "lookup_no_call"]
             hits = kept
@@ -216,6 +217,8 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
             scope = real if CALLS_ALL.search(text) else [r for r in real if r.turn == turn_now - 1]
             ns = [_num(next(g for g in m.groups() if g)) for m in CALLS_N.finditer(text)]    # "each once, twice in all": the largest
             n = max(ns) if ns else 0 if CALLS_ZERO.search(text) else 1 if CALLS_ONE.search(text) else None
+            if n is None and not real and CALLED_ANY.search(text):    # "那次我调用了转换时间的工具" with no call all session
+                n, scope = 1, real
             if n is not None and n < len(scope):
                 hits.append(type("X", (), {"rule": "count_under", "text": f"{len(scope)} on record"})())
             elif n is not None and n > len(scope):
