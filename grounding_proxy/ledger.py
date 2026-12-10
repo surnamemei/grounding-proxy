@@ -225,11 +225,19 @@ class Ledger:
         t = _norm(reply_text)
         if not t:
             return
-        ch = _chain(messages) + ["a:" + t]
+        base = _chain(messages)
+        ch = base + ["a:" + t]
         n = max([r.turn for r in receipts] + [sum(1 for x in ch if x.startswith("u:"))])
+        # some clients keep the text the model wrote before its tool calls in the stored reply ("Let me check." +
+        # the answer; OLV in the live pet run), so file the receipts under that joined text too
+        last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+        pre = [_norm(m.get("content")) for m in messages[last_user + 1:] if m.get("role") == "assistant" and m.get("tool_calls")]
+        pre = [x for x in pre if x]
+        chains = [ch] + ([base + ["a:" + _norm(sep.join(pre + [t]))] for sep in ("", " ")] if pre else [])
         with self.lock:
-            for k in _keys(ch, session):
-                self._put(k, list(receipts), n)
+            for c in chains:
+                for k in _keys(c, session):
+                    self._put(k, list(receipts), n)
             if self.db is not None:
                 self.db.commit()
                 self.commits = getattr(self, "commits", 0) + 1

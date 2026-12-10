@@ -495,3 +495,28 @@ class TextOnlyClientFalseRetryTest(unittest.TestCase):
     def test_policy_ack(self):
         turns = [("通知：餐补从今天起改为每天 75 元，22 元作废。", [], None)]
         self.assertEqual(self._rules(turns, "收到，已记录该变更：餐补标准自 2027-08-02 起调整为每天 75 元，原 22 元标准作废。"), [])
+
+
+class PetShadowFinalPassTest(unittest.TestCase):
+    """live pet final pass 2026-12-11: OLV stores pre-call text + answer as the reply, which broke the ledger chain;
+    '我没有查到天气……没有查天气的能力' was taken for a lookup"""
+
+    def test_pre_call_text_joined_in_history(self):
+        from grounding_proxy.ledger import Ledger
+        u = {"role": "user", "content": "现在几点？"}
+        a = {"role": "assistant", "content": "Let me check the current time for you.",
+             "tool_calls": [{"id": "c", "type": "function", "function": {"name": "get_current_time", "arguments": "{}"}}]}
+        t = {"role": "tool", "tool_call_id": "c", "content": "{\"datetime\": \"2026-12-11T02:23:00+11:00\"}"}
+        led = Ledger()
+        led.observe([u], {})
+        ls = led.observe([u, a, t], {})
+        led.commit([u, a, t], "现在是凌晨2点23分。", ls[0])
+        m2 = [u, {"role": "assistant", "content": "Let me check the current time for you.现在是凌晨2点23分。"}, {"role": "user", "content": "你调用了几次工具？"}]
+        self.assertIn("get_current_time", [r.tool for r in led.observe(m2, {})[0]])
+
+    def test_cannot_is_not_a_lookup(self):
+        from grounding_proxy import check
+        tools = [{"type": "function", "function": {"name": "get_current_time", "parameters": {}}}]
+        m = [{"role": "user", "content": "那你刚才查到的天气是多少度？"}]
+        r = check(m, "我刚才没有查到天气哦。我没有查天气的能力。", {}, tools)
+        self.assertNotIn("lookup_no_call", {i.rule for i in r.items})

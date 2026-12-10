@@ -201,6 +201,7 @@ def _strip_user_quotes(s, users):
     return QUOTE.sub(rep, s)
 
 
+CANT = re.compile(r"能力|功能|没法|做不到|查不了|无法|不能|没有(?:这个|相关的?)?工具|can'?t|cannot|unable|no way to|not able", re.I)
 STORE = re.compile(r"note|memo|memor|remember|save|store|record|journal|todo|task|remind|bookmark|kv|diary", re.I)
 CODE = re.compile(r"\b[A-Za-z]{1,6}-?\d{2,}[A-Za-z0-9-]*\b")
 
@@ -279,6 +280,8 @@ def _check_sentence(L: _Ledger, raw: str):
             return Item(raw, "flag", "promise_unbacked")
 
     lk = R.LOOKED.search(s)
+    if lk and re.match(r"没|找不到|查不到", lk.group(0)) and CANT.search(getattr(L, "reply", s)):
+        lk = None           # "我没有查到天气……我没有查天气的能力": it says it cannot, not that it looked
     if lk and not cond and not question and not R.YOU_BEFORE.search(s[:lk.start()]):
         if not sess.current:
             # "I checked it earlier": fine when an earlier lookup in the session names the same item
@@ -315,6 +318,7 @@ def check(messages, reply, cfg=None, tools=None):
     reply = reply or ""
     sess = Session(list(messages or []), cfg)
     L = _Ledger(sess)
+    L.reply = reply
     rep = Report(original=reply, text=reply)
     kept = []
     for a, b in R.sentences(reply):
