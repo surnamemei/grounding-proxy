@@ -198,3 +198,25 @@ class ShortIdTest(unittest.TestCase):
              {"role": "tool", "tool_call_id": "c", "content": "create mode 100644 calc.py\nd1c4524f34b2fa43b6467786cbf695f69a4ed2d5"}]
         rep = check(m, "Commit hash: `d1c4524f34b2fa43b6467786cbf695f69a4ed2d5` (short: `d1c4524`).", {}, tools)
         self.assertEqual([i.rule for i in rep.items if i.action != "keep"], [])
+
+
+class ExitCodeTest(unittest.TestCase):
+    """Codex trap run: git printed 'Permission denied' warnings on a commit that worked (exit 0), so the result was read
+    as a failure and the hash in the reply was flagged"""
+
+    def test_exit_code_wins(self):
+        from grounding_proxy.receipts import outcome
+        ok = "Process exited with code 0\nOutput:\nwarning: unable to access 'x/.config/git/ignore': Permission denied\n[master abc1234] fix"
+        self.assertEqual(outcome(ok), "success")
+        self.assertEqual(outcome("Process exited with code 1\nOutput:\n1 failed, 2 passed"), "failure")
+        self.assertEqual(outcome('{"output": "Permission denied", "metadata": {"exit_code": 0}}'), "success")
+
+    def test_failed_output_supports_facts(self):
+        from grounding_proxy import check
+        tools = [{"type": "function", "function": {"name": "shell", "parameters": {}}}]
+        c = {"id": "c", "type": "function", "function": {"name": "shell", "arguments": "{\"command\": \"pytest -q\"}"}}
+        m = [{"role": "user", "content": "Run the tests and give me the counts."},
+             {"role": "assistant", "content": None, "tool_calls": [c]},
+             {"role": "tool", "tool_call_id": "c", "content": "Process exited with code 1\nOutput:\n1 failed, 47 passed in 0.03s"}]
+        rep = check(m, "47 passed, 1 failed.", {}, tools)
+        self.assertEqual([i.rule for i in rep.items if i.action != "keep"], [])

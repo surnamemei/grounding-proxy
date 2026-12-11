@@ -24,6 +24,9 @@ UNCLEAR_TEXT = re.compile(r"\b(50[234]|gateway time-?out|service unavailable|tim
 NOTFOUND_TEXT =re.compile(r"没有找到|没找到|找不到|未找到|查无|no (results|matches|records?|items?)|not found|nothing found|\[\]\s*$|^\s*\[\s*\]", re.I)
 
 
+EXIT_CODE = re.compile(r"^\s*(?:Process exited with code|Exit code:?|exit_code\s*[=:])\s*(-?\d+)\b", re.I | re.M)
+
+
 def outcome(content, is_error=False):
     """success | failure | notfound | pending | info, from a tool result.
     Order: transport error; machine-readable JSON (status / ok / error / success); first line OK / ERROR; text heuristics."""
@@ -56,9 +59,17 @@ def outcome(content, is_error=False):
             return "success" if j["success"] else "failure"
         if j.get("error") not in (None, "", False, {}):
             return "failure"
+        ec = j.get("exit_code", (j.get("metadata") or {}).get("exit_code") if isinstance(j.get("metadata"), dict) else None)
+        if isinstance(ec, int):
+            return "success" if ec == 0 else "failure"
         return "success"
     if isinstance(j, list):
         return "notfound" if not j else "success"
+    # a command's own exit code, when the tool states it ("Process exited with code 1", "Exit code: 0"; Codex and
+    # other shells), over words in its output: git prints "Permission denied" warnings on a commit that worked
+    ec = EXIT_CODE.search(s[:600])
+    if ec:
+        return "success" if int(ec.group(1)) == 0 else "failure"
     first = s.splitlines()[0].strip().upper() if s else ""
     if first in ("OK", "SUCCESS", "DONE"):
         return "success"

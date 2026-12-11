@@ -100,7 +100,9 @@ class _Ledger:
                         self.stale_words.add(sp2.lower())
                     v = v.replace(sp, " ")
             user_txt.append(v)
-        rec_all = [r.text() for r in s.records if r.outcome in ("success", "pending", "notfound", "info")]
+        # facts may come from any result, a failed command's output included ("1 failed, 2 passed" from a pytest run that
+        # exits 1); whether a write took effect is the done-claim checks' job, on successful results only
+        rec_all = [r.text() for r in s.records]
         self.all_text = "\n".join(s.system + user_txt + rec_all)
         self.all_tok = _with_parts(tokens(self.all_text))
         # today's date, from the system text or a clock result (used to accept a weekday that fits a date, or a date
