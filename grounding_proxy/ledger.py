@@ -147,6 +147,10 @@ def _keys(ch, session=None, lookup=False):
 class Ledger:
     def __init__(self, max_conversations=2000, max_receipts=400, path=None, ttl_days=30):
         self.lock = threading.Lock()
+        # how each request's earlier turns were found: first (nothing to find), session, full, suffix, last_exchange
+        # (the fallback keys), miss. A rising miss or fallback share means a client stores history in a new way
+        self.stats = {}
+        self._tl = threading.local()
         self.convs = OrderedDict()      # key -> ([Receipt], user turns in the transcript it was filed under)
         self.max_conversations = max_conversations
         self.max_receipts = max_receipts
@@ -193,6 +197,7 @@ class Ledger:
         s = Session(messages, cfg or {})
         ch = _prior(messages)
         prior, shift = [], 0
+        how = "first" if not ch else "miss"
         with self.lock:
             for k in _keys(ch, session, lookup=True):
                 hit = self._get(k)
@@ -201,7 +206,10 @@ class Ledger:
                     prior = list(got)
                     # a client that cut old turns numbers them from 1 again: move this request's turns onto the filed count
                     shift = max(0, n_filed - sum(1 for x in ch if x.startswith("u:")))
+                    how = {"s:": "session", "t:": "suffix", "p:": "last_exchange"}.get(k[:2], "full")
                     break
+            self.stats[how] = self.stats.get(how, 0) + 1
+        self._tl.last = how
         receipts = [Receipt(r.rid, r.tool, r.args, r.content, r.status, r.kind, r.turn, r.nth) for r in prior]
         seen = {r.key(): r for r in receipts}
         present, current, counts = set(), set(), {}
@@ -235,6 +243,10 @@ class Ledger:
             present.add(got.rid)
             current.add(got.rid)
         return receipts[-self.max_receipts:], present, current
+
+    def last_match(self):
+        """how the last observe() on this thread found the earlier turns"""
+        return getattr(self._tl, "last", None)
 
     def commit(self, messages, reply_text, receipts, session=None):
         """file the receipts under transcript + final reply, for the next request to find"""

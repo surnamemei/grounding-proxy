@@ -100,6 +100,8 @@ The checks read the request in the OpenAI shape; what the proxy adds (status lin
 
 Findings go to `grounding-proxy.jsonl`. Options: `--envelope on|off|auto`, `--envelope-at user|system` (default `user` keeps the system prompt stable for prompt caches), `--no-retry`, `--config tools.json`, `--no-log-text`, `--ledger-file`, `--ledger-ttl-days`.
 
+`GET /grounding-proxy/stats` returns counters since start, with no message text: requests, retries (or would-retry in log mode), first-byte and total latency (p50/p95 of the last 500), and how the ledger found each request's earlier turns (`first`, `full`, `session`, `suffix`, `last_exchange`, `miss`). A growing `miss` or fallback share means the client stores its history in a way the ledger does not match yet.
+
 As a library:
 
 ```python
@@ -120,6 +122,15 @@ Effects are read from the tool's name (`get_/list_/search_…` = read, `delete/c
 ```
 
 `effect`: read | write | destructive | external. `intent`: auto | explicit | confirm. `params`: exact | numeric | temporal | free.
+
+Most clients cannot change the tool schema, so the same contract can sit in the proxy's config instead (`--config tools.json`, or `tools.yaml` with PyYAML). Keys are exact tool names or glob patterns, matched against the full name and the name after a server prefix (`mcp__fs__read_file` → `read_file`). An entry there wins over the schema and over name guessing; `effect` may also be `time`:
+
+```json
+{"tools": {"mcp__fs__*":    {"effect": "read"},
+           "write_file":    {"effect": "write"},
+           "run_shell":     {"effect": "destructive", "intent": "confirm"},
+           "update_status": {"effect": "write"}}}
+```
 
 ## Offline replays (rules only, no model)
 

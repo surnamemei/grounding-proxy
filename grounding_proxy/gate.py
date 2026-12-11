@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import rules as R
-from .receipts import Record, Session, tool_kind
+from .receipts import Record, Session, manifest_entry, tool_kind
 from .tokens import tokens
 
 DESTRUCTIVE = re.compile(r"(^|_)(delete|remove|cancel|drop|purge|wipe|destroy|revoke|refund|transfer|pay|charge|withdraw)", re.I)
@@ -56,7 +56,10 @@ def contracts(tools, cfg=None):
         if not isinstance(fn, dict) or not fn.get("name"):
             continue
         name = fn["name"]
-        xg = fn.get("x-grounding") or t.get("x-grounding") or {}
+        # the schema's own x-grounding, then the operator's manifest entry over it (the operator runs the proxy)
+        xg = dict(fn.get("x-grounding") or t.get("x-grounding") or {}, **manifest_entry(name, cfg or {}))
+        if xg.get("effect") == "time":
+            xg["effect"] = "read"
         kind = tool_kind(name, cfg or {})
         if xg.get("effect"):
             eff = xg["effect"]

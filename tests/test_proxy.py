@@ -161,3 +161,29 @@ class ProxyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatsTest(unittest.TestCase):
+    """GET /grounding-proxy/stats: request count, first-byte and total latency, how the ledger found earlier turns"""
+
+    def test_stats(self):
+        up = start(FakeUpstream)
+        st = Settings(f"http://127.0.0.1:{up.server_port}/v1", "log", log_path=None, quiet=True)
+        srv = start(make_handler(st))
+        try:
+            base = f"http://127.0.0.1:{srv.server_port}"
+            for msgs in ([{"role": "user", "content": "Remind me to call mom at 3pm."}],
+                         [{"role": "user", "content": "Remind me to call mom at 3pm."}, {"role": "assistant", "content": CLAIM},
+                          {"role": "user", "content": "Thanks."}]):
+                req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps({"model": "fake", "tools": TOOLS, "messages": msgs}).encode(),
+                                             headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=10).read()
+            s = json.loads(urllib.request.urlopen(base + "/grounding-proxy/stats", timeout=10).read())
+            self.assertEqual(s["requests"], 2)
+            self.assertEqual(s["first_byte_ms"]["n"], 2)
+            self.assertEqual(s["ledger"], {"first": 1, "full": 1})
+            self.assertGreaterEqual(s["would_retry"], 1)
+        finally:
+            for x in (srv, up):
+                x.shutdown()
+                x.server_close()

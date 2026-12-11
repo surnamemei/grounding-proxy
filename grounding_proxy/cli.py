@@ -17,7 +17,17 @@ def _load_cfg(path):
     if not path:
         return {}
     with open(path, encoding="utf-8") as f:
-        cfg = json.load(f)
+        if path.lower().endswith((".yaml", ".yml")):
+            try:
+                import yaml
+            except ImportError:
+                sys.exit("a YAML config needs PyYAML (pip install pyyaml), or write the same keys as JSON")
+            cfg = yaml.safe_load(f) or {}
+        else:
+            cfg = json.load(f)
+    bad = [k for k, v in (cfg.get("tools") or {}).items() if (v or {}).get("effect") not in (None, "read", "write", "destructive", "external", "time")]
+    if bad:
+        sys.exit(f"config tools: unknown effect for {', '.join(bad)} (read | write | destructive | external | time)")
     for k in ("read_tools", "write_tools", "time_tools"):
         if k in cfg:
             cfg[k] = {str(x).lower() for x in cfg[k]}

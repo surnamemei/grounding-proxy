@@ -4,6 +4,7 @@ Session(messages) reads the system text, the user's messages, and every tool cal
 everything after the last user message. No application change is needed: in a tool loop these messages pass through
 the proxy anyway.
 """
+import fnmatch
 import json
 import re
 from dataclasses import dataclass, field
@@ -100,7 +101,26 @@ class Record:
         return f"{json.dumps(self.args, ensure_ascii=False)} {self.content}"
 
 
+def manifest_entry(name, cfg):
+    """the operator's entry for a tool in the config's "tools" map: exact name first, then glob patterns
+    ("mcp__calendar__*", "*_search"), matched against the full name and the name after any server prefix"""
+    tools = (cfg or {}).get("tools") or {}
+    if not tools or not name:
+        return {}
+    base = name.split(".")[-1].split("__")[-1]
+    for cand in (name, base):
+        if cand in tools:
+            return tools[cand] or {}
+    for pat, entry in tools.items():
+        if any(ch in pat for ch in "*?[") and (fnmatch.fnmatchcase(name, pat) or fnmatch.fnmatchcase(base, pat)):
+            return entry or {}
+    return {}
+
+
 def tool_kind(name, cfg):
+    eff = manifest_entry(name, cfg).get("effect")
+    if eff:
+        return {"time": "time", "read": "read"}.get(eff, "write")
     n = (name or "").lower()
     if n in cfg.get("time_tools", ()):
         return "time"

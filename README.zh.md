@@ -119,7 +119,9 @@ grounding-proxy --upstream http://127.0.0.1:8080/v1 --mode gate --ledger-file le
 
 Anthropic Messages 格式也支持：`POST /v1/messages` 同样有三种模式。上游指向 Anthropic 格式的服务（例如 `--upstream https://api.anthropic.com`），客户端的 `base_url` 改成 `http://127.0.0.1:8088`，`x-api-key` 和 `anthropic-version` 会原样转发。检查时把请求读成 OpenAI 的形状；代理加的内容（工具结果前的状态行、用户文字后的证据说明、重答提示）再写回原请求的副本，所以图片、`cache_control` 和思考块都原样保留。enforce 和 gate 模式下，流式请求会先不流式地问上游，再按 Messages 事件流发回。上面的实测都用 OpenAI 格式；Messages 这条路径目前只有单元测试和对脚本化上游的端到端测试。
 
-应用里把 `base_url` 改成 `http://127.0.0.1:8088/v1`。工具类型可以在工具定义里用 `x-grounding` 指定，见 [README.md](README.md)。
+应用里把 `base_url` 改成 `http://127.0.0.1:8088/v1`。工具类型可以在工具定义里用 `x-grounding` 指定；改不了工具定义的应用，可以写进代理的配置文件（`--config tools.json`，装了 PyYAML 也可以用 YAML），按工具名或通配符（如 `mcp__fs__*`）给出 `effect`（read / write / destructive / external / time）、`intent` 和 `params`，配置优先于工具定义和按名字的推测。格式见 [README.md](README.md)。
+
+`GET /grounding-proxy/stats` 返回启动以来的计数，不含消息文字：请求数、重答（log 模式下是"本会重答"）次数、首字节和总耗时（最近 500 次的 p50/p95），以及账本是怎样找到前几轮的（`first`、`full`、`session`、`suffix`、`last_exchange`、`miss`）。`miss` 或后几种兜底的比例上升，说明应用存历史的方式账本还对不上。
 
 ## 离线回放（只用规则，不接模型）
 

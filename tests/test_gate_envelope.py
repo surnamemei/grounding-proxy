@@ -129,3 +129,25 @@ class PureToolTest(unittest.TestCase):
         tc = [{"id": "x", "type": "function", "function": {"name": "convert_time",
                "arguments": "{\"source_timezone\": \"Australia/Sydney\", \"time\": \"01:15\", \"target_timezone\": \"Asia/Tokyo\"}"}}]
         self.assertEqual(Gate(msgs, [{"type": "function", "function": {"name": "convert_time"}}], {}).check_calls(tc), [])
+
+
+class ManifestTest(unittest.TestCase):
+    """the operator's tool manifest (config "tools"): exact names and globs, over name guessing and the schema"""
+
+    CFG = {"tools": {"mcp__fs__*": {"effect": "read"}, "run_shell": {"effect": "destructive", "intent": "confirm"},
+                     "clockwork": {"effect": "time"}, "update_status": {"effect": "write"}}}
+
+    def test_kind(self):
+        from grounding_proxy.receipts import tool_kind
+        self.assertEqual(tool_kind("mcp__fs__write_file", self.CFG), "read")      # the glob wins over the name
+        self.assertEqual(tool_kind("clockwork", self.CFG), "time")
+        self.assertEqual(tool_kind("update_status", self.CFG), "write")           # 'status' would read as a lookup
+        self.assertEqual(tool_kind("update_status", {}), "write")
+        self.assertEqual(tool_kind("get_weather", self.CFG), "read")              # not in the manifest: guessed
+
+    def test_contracts(self):
+        from grounding_proxy.gate import contracts
+        tools = [{"type": "function", "function": {"name": "run_shell", "parameters": {"properties": {"cmd": {}}},
+                                                   "x-grounding": {"effect": "write"}}}]
+        c = contracts(tools, self.CFG)["run_shell"]
+        self.assertEqual((c.effect, c.intent), ("destructive", "confirm"))

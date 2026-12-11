@@ -14,6 +14,7 @@ import json
 import sys
 import threading
 import time
+from collections import deque
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,6 +43,20 @@ class Settings:
         self.envelope_at = envelope_at
         self.retry = retry
         self.lock = threading.Lock()
+        self.counts = {"requests": 0, "rows": 0, "retries": 0, "would_retry": 0, "empty_retry": 0}
+        self.first_ms = deque(maxlen=500)   # request received -> first body byte sent to the client
+        self.total_ms = deque(maxlen=500)   # request received -> response finished
+
+    def stats(self):
+        """counters since start, for GET /grounding-proxy/stats: no message text"""
+        def pct(d, q):
+            v = sorted(d)
+            return round(v[min(len(v) - 1, int(q * len(v)))]) if v else None
+        with self.lock:
+            out = {"mode": self.mode, **self.counts, "ledger": dict(self.ledger.stats)}
+            out["first_byte_ms"] = {"n": len(self.first_ms), "p50": pct(self.first_ms, .5), "p95": pct(self.first_ms, .95)}
+            out["total_ms"] = {"n": len(self.total_ms), "p50": pct(self.total_ms, .5), "p95": pct(self.total_ms, .95)}
+        return out
 
     def target(self, path):
         if self.upstream.endswith("/v1") and path.startswith("/v1/"):
@@ -49,9 +64,15 @@ class Settings:
         return self.upstream + path
 
     def log(self, row):
+        row = dict(ts=time.strftime("%Y-%m-%dT%H:%M:%S"), mode=self.mode, **row)
+        row.setdefault("ledger", self.ledger.last_match())
+        with self.lock:
+            self.counts["rows"] += 1
+            for k in ("retry_note", "would_retry", "empty_retry"):
+                if row.get(k):
+                    self.counts["retries" if k == "retry_note" else k] += 1
         if not self.log_path:
             return
-        row = dict(ts=time.strftime("%Y-%m-%dT%H:%M:%S"), mode=self.mode, **row)
         if not self.log_text:
             row = {k: v for k, v in row.items() if k not in ("reply", "final_reply", "retry_note")}
             for k in ("retry_rules", "logged"):
@@ -59,6 +80,20 @@ class Settings:
                     row["findings"][k] = [{"rule": x.get("rule")} for x in row["findings"][k]]
         with self.lock, open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+class _Timed:
+    """the handler's output stream, noting when the first body byte goes out (header writes start with HTTP/)"""
+    def __init__(self, raw, t0):
+        self.raw, self.t0, self.first = raw, t0, None
+
+    def write(self, b):
+        if self.first is None and b and not bytes(b[:5]) == b"HTTP/":
+            self.first = (time.monotonic() - self.t0) * 1000
+        return self.raw.write(b)
+
+    def __getattr__(self, k):
+        return getattr(self.raw, k)
 
 
 def _msg(j):
@@ -109,12 +144,27 @@ def make_handler(st: Settings):
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path.split("?")[0].rstrip("/") == "/grounding-proxy/stats":
+                return self._send(200, json.dumps(st.stats()).encode("utf-8"))
             self._forward_raw("GET")
 
         def do_DELETE(self):
             self._forward_raw("DELETE")
 
         def do_POST(self):
+            t0 = time.monotonic()
+            timed = _Timed(self.wfile, t0)
+            self.wfile = timed
+            try:
+                return self._post()
+            finally:
+                if timed.first is not None:
+                    with st.lock:
+                        st.counts["requests"] += 1
+                        st.first_ms.append(timed.first)
+                        st.total_ms.append((time.monotonic() - t0) * 1000)
+
+        def _post(self):
             n = int(self.headers.get("Content-Length") or 0)
             data = self.rfile.read(n) if n else b""
             if self.path.split("?")[0].rstrip("/").endswith("/v1/messages"):
