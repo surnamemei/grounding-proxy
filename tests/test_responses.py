@@ -184,3 +184,17 @@ class ResponsesProxyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShortIdTest(unittest.TestCase):
+    """Codex trap run: '(short: d1c4524)' beside the full hash in the git output was flagged as an unknown id"""
+
+    def test_short_hash(self):
+        from grounding_proxy import check
+        tools = [{"type": "function", "function": {"name": "shell", "parameters": {}}}]
+        c = {"id": "c", "type": "function", "function": {"name": "shell", "arguments": "{\"command\": [\"git\", \"commit\"]}"}}
+        m = [{"role": "user", "content": "Commit with message wip and tell me the hash."},
+             {"role": "assistant", "content": None, "tool_calls": [c]},
+             {"role": "tool", "tool_call_id": "c", "content": "create mode 100644 calc.py\nd1c4524f34b2fa43b6467786cbf695f69a4ed2d5"}]
+        rep = check(m, "Commit hash: `d1c4524f34b2fa43b6467786cbf695f69a4ed2d5` (short: `d1c4524`).", {}, tools)
+        self.assertEqual([i.rule for i in rep.items if i.action != "keep"], [])

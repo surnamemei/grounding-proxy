@@ -177,7 +177,9 @@ class _Ledger:
         years_ok = {n for n in tk["num"] if 1900 <= n <= 2100} if tk["date"] else set()
         if tk["num"] - scope["num"] - SMALL - years_ok:
             bad.append("num")
-        if {i for i in tk["id"] if i not in scope["id"] and not (i.isdigit() and int(i) in scope["num"])}:
+        # a short form of a long id in the evidence ("d1c4524" for a full commit hash) is the same id
+        if {i for i in tk["id"] if i not in scope["id"] and not (i.isdigit() and int(i) in scope["num"])
+                and not (len(i) >= 7 and re.fullmatch(r"[0-9a-f]+", i, re.I) and any(x.lower().startswith(i.lower()) for x in scope["id"]))}:
             bad.append("id")
         return bad
 
