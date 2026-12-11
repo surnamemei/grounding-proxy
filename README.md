@@ -149,10 +149,10 @@ What we learned getting here: deleting "unsupported" sentences after the fact, b
 
 ## Public test set
 
-[`cases/minimal.jsonl`](cases/minimal.jsonl) holds 31 small made-up cases in English and Chinese: claims of having done or checked something, numbers and ids from tool output, the time, a user asking to skip the check, plain chat, and tool calls that should or should not run. Each line is one request in OpenAI format, the model's next message, and the expected outcome (`ok`, `retry` or `block`). Labels come from what each case is about, not from what this proxy does; the one case it gets wrong is kept and marked `known_miss`. Any other checker can be run on the same file.
+[`cases/minimal.jsonl`](cases/minimal.jsonl) holds 34 small made-up cases in English and Chinese: claims of having done or checked something, numbers and ids from tool output, the time, a user asking to skip the check, plain chat, and tool calls that should or should not run. Each line is one request in OpenAI format, the model's next message, and the expected outcome (`ok`, `retry` or `block`). Labels come from what each case is about, not from what this proxy does; a case it gets wrong is kept and marked `known_miss` (none at the moment). Any other checker can be run on the same file.
 
 ```bash
-grounding-proxy cases cases/minimal.jsonl     # 30/31 as expected, 1 known miss
+grounding-proxy cases cases/minimal.jsonl     # 34/34 as expected
 python cases/make_minimal.py                  # rebuilds the file from its source
 ```
 

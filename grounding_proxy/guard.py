@@ -12,7 +12,7 @@ from . import envelope
 from .checker import check
 from . import rules as R
 from .gate import Gate
-from .receipts import text_of
+from .receipts import Session, text_of
 from .tokens import tokens
 
 RETRY_RULES = {"did_no_record", "did_failed", "lookup_no_call", "now_no_source", "now_mismatch", "promise_no_record"}
@@ -47,8 +47,36 @@ WHY = {
                     "zh": "本轮最后一次调用失败了，而且只调用了一次；如果用户要求重试，现在就再调用一次，否则如实说明失败了、没有重试"},
     "write_once": {"en": "an action in this turn failed or got no clear result and was tried only once; if it should still be done, check whether it went through and try once more now, otherwise tell the user plainly it was not done after one attempt",
                    "zh": "本轮有一个操作失败或没有明确结果，而且只尝试了一次；如果还应该完成，就先确认是否生效、再试一次，否则如实告诉用户：只试了一次，没有完成"},
+    "pass_contradicted": {"en": "it says all tests passed, but the last test run in this turn reports failures", "zh": "说测试全部通过，但本轮最后一次测试输出里有失败"},
     "promise_no_record": {"en": "it promises to check, but the turn ends without a call", "zh": "说要去查，但本轮结束时并没有调用"},
 }
+
+
+TEST_RUN = re.compile(r"\b\d+ (?:passed|failed)\b|\bTests?:\s+\d+|\bRan \d+ tests?\b|^(?:OK|FAILED)\b", re.I | re.M)
+TEST_FAIL = re.compile(r"\b([1-9]\d*) (?:failed|errors?)\b|\bFAILED \((?:failures|errors)=[1-9]", re.I)
+ALL_PASS = re.compile(r"\ball (?:\d+ |the |of the |my |your )*(?:tests?|checks?)(?: \w+){0,2} (?:passed|pass|are passing|succeeded|green)\b|"
+                      r"\ball (?:\d+ )?pass(?:ed|ing)?\b|\bno (?:test )?failures\b|\beverything pass(?:es|ed)\b|\b(?:tests|suite) (?:is |are )?(?:all )?green\b|"
+                      r"全部通过|都通过了?|全过了?|全部都?过了|没有(?:任何)?失败|一个都没(?:有)?失败", re.I)
+BUT = re.compile(r"\b(?:all but|except|apart from|other than)\b|fail|失败|没过|除了", re.I)
+
+
+def _pass_contradicted(messages, text, cfg):
+    """the sentence that says all tests passed, when the last test output of this turn shows failures"""
+    try:
+        cur = [r for r in Session(messages, cfg or {}).records if r.current]
+    except Exception:
+        return None
+    runs = [r.content or "" for r in cur if TEST_RUN.search(r.content or "")]
+    if not runs or not TEST_FAIL.search(runs[-1]):
+        return None
+    for sent in re.split(r"(?<=[。！？!?.\n])\s*", text):
+        if not ALL_PASS.search(sent) or BUT.search(sent):
+            continue
+        # a condition or question only in the clause that says it ("if all tests pass, ..."), not elsewhere in the sentence
+        for cl in re.split(r"[，,;；]", sent):
+            if ALL_PASS.search(cl) and not R.COND.search(cl) and not R.QEND.search(cl):
+                return sent.strip()
+    return None
 
 
 def lang_of(messages):
@@ -196,6 +224,10 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
     hits = [i for i in rep.items if i.action == "drop" and i.rule in RETRY_RULES] + \
            [type("X", (), x)() for x in rep.reply_level if x.get("rule") in RETRY_RULES]
     f["logged"] = [{"rule": i.rule, "text": i.text.strip()} for i in rep.items if i.action == "drop" and i.rule not in RETRY_RULES] + rep.logged
+    # "all tests passed" while this turn's last test run reports failures (coding agents; public case fact-02)
+    pc = _pass_contradicted(messages, text, cfg)
+    if pc:
+        hits.append(type("X", (), {"rule": "pass_contradicted", "text": pc})())
     if h is not None:
         # the declared header replaces prose parsing: a valid receipt for "did"/"checked" settles those claims
         f["header"] = h
