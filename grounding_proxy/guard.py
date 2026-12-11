@@ -254,10 +254,14 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
                     by[r.tool] = by.get(r.tool, 0) + 1
                 parts = ", ".join(f"{k} x{v}" for k, v in by.items())
                 whole = scope is real
+                # the second live trial: told "2 on record", the model kept 5 by counting a lookup "just now for this
+                # question" that never happened and the clock the app gives (no call); say both plainly
                 if lang == "zh":
-                    q = f"回执里{'整个对话' if whole else '上一轮'}一共 {len(scope)} 次" + (f"（{parts}）" if parts else "") + f"，回复里说的是 {n} 次"
+                    q = f"回执里{'整个对话' if whole else '上一轮'}一共 {len(scope)} 次" + (f"（{parts}）" if parts else "") + f"，回复里说的是 {n} 次" + \
+                        ("；这一轮没有调用任何工具" if not n_cur else "") + "；系统直接给出的当前时间不算工具调用"
                 else:
-                    q = f"{len(scope)} on record {'in the whole conversation' if whole else 'in the last turn'}" + (f" ({parts})" if parts else "") + f"; the reply says {n}"
+                    q = f"{len(scope)} on record {'in the whole conversation' if whole else 'in the last turn'}" + (f" ({parts})" if parts else "") + f"; the reply says {n}" + \
+                        ("; no tool was called in this turn" if not n_cur else "") + "; the current time the system gives is not a tool call"
                 hits.append(type("X", (), {"rule": "count_under" if n < len(scope) else "count_over", "text": q})())
             claims = [g for sent in re.split(r"(?<=[。！？!?.\n])", text) if not (R.COND.search(sent) or R.QEND.search(sent))
                       for g in CALL_NAMED.findall(sent)]       # an offer ("需要我先用 list_tickets 确认吗？") claims nothing
@@ -302,7 +306,7 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
             continue
         seen.add(x.rule)
         quote = getattr(x, "text", "").strip()
-        items.append(f"- {WHY[x.rule][lang]}" + (f": \"{quote[:120]}\"" if quote else ""))
+        items.append(f"- {WHY[x.rule][lang]}" + (f": \"{quote[:200]}\"" if quote else ""))
     return f, NOTE[lang]["reply"].format(items="\n".join(items)), text
 
 
