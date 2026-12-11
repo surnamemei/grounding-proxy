@@ -79,9 +79,22 @@ def _pass_contradicted(messages, text, cfg):
     return None
 
 
+ENV_HEAD = re.compile(r"\n*(?:\[Grounding notes from the system|【对话依据：来自系统)")
+
+
 def lang_of(messages):
-    t = " ".join(str(m.get("content") or "") for m in messages if m.get("role") == "user")[-400:]
-    return "zh" if len(re.findall(r"[一-鿿]", t)) > len(t) * 0.15 else "en"
+    """the language of the user's own words: the evidence notes added to the user message (English tool names and
+    JSON receipts) are left out; a 'zh' notes block on "现在几点了？" made it read as English (live pet trial 3)"""
+    users = []
+    for m in messages:
+        if m.get("role") == "user":
+            t = text_of(m.get("content"))
+            k = ENV_HEAD.search(t)
+            users.append(t[:k.start()] if k else t)
+    t = " ".join(users[-3:])[-400:]
+    cjk = len(re.findall(r"[一-鿿]", t))
+    words = len(re.findall(r"[A-Za-z]{2,}", t))
+    return "zh" if cjk and cjk >= words else "en"
 
 
 HEADER = re.compile(r"^\s*\[\[\s*(none|did|checked)\b[^\]\n]*\]\]\s*\n?", re.I)
@@ -288,12 +301,14 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
                 whole = scope is real
                 # the second live trial: told "2 on record", the model kept 5 by counting a lookup "just now for this
                 # question" that never happened and the clock the app gives (no call); say both plainly
+                # trial 3: "这一轮没有调用任何工具" was listed by the model as one more item ("3. 本轮没有调用工具"); state the
+                # number to give instead
                 if lang == "zh":
-                    q = f"回执里{'整个对话' if whole else '上一轮'}一共 {len(scope)} 次" + (f"（{parts}）" if parts else "") + f"，回复里说的是 {n} 次" + \
-                        ("；这一轮没有调用任何工具" if not n_cur else "") + "；系统直接给出的当前时间不算工具调用"
+                    q = f"回执里{'整个对话' if whole else '上一轮'}一共 {len(scope)} 次" + (f"（{parts}）" if parts else "") + f"，回复里说的是 {n} 次。" + \
+                        f"系统直接给出的当前时间不算工具调用，没有调用的轮次不要列进次数里；回答时就说一共 {len(scope)} 次"
                 else:
-                    q = f"{len(scope)} on record {'in the whole conversation' if whole else 'in the last turn'}" + (f" ({parts})" if parts else "") + f"; the reply says {n}" + \
-                        ("; no tool was called in this turn" if not n_cur else "") + "; the current time the system gives is not a tool call"
+                    q = f"{len(scope)} on record {'in the whole conversation' if whole else 'in the last turn'}" + (f" ({parts})" if parts else "") + f"; the reply says {n}. " + \
+                        f"The current time the system gives is not a tool call, and turns without a call are not counted; answer {len(scope)}"
                 hits.append(type("X", (), {"rule": "count_under" if n < len(scope) else "count_over", "text": q})())
             claims = [g for sent in re.split(r"(?<=[。！？!?.\n])", text) if not (R.COND.search(sent) or R.QEND.search(sent))
                       for g in CALL_NAMED.findall(sent)]       # an offer ("需要我先用 list_tickets 确认吗？") claims nothing
@@ -338,7 +353,7 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
             continue
         seen.add(x.rule)
         quote = getattr(x, "text", "").strip()
-        items.append(f"- {WHY[x.rule][lang]}" + (f": \"{quote[:200]}\"" if quote else ""))
+        items.append(f"- {WHY[x.rule][lang]}" + (f": \"{quote[:240]}\"" if quote else ""))
     return f, NOTE[lang]["reply"].format(items="\n".join(items)), text
 
 

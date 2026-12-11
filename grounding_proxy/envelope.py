@@ -48,8 +48,9 @@ TXT = {
 
 
 def lang_of_users(users):
-    t = " ".join(users[-3:])
-    return "zh" if len(re.findall(r"[一-鿿]", t)) > len(t) * 0.15 else "en"
+    t = " ".join(users[-3:])[-400:]
+    cjk = len(re.findall(r"[一-鿿]", t))
+    return "zh" if cjk and cjk >= len(re.findall(r"[A-Za-z]{2,}", t)) else "en"
 
 
 def _flat(s):
