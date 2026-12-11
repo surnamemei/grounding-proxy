@@ -20,6 +20,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import anthropic as A
+from . import responses as RS
 from . import guard
 from .ledger import Ledger
 
@@ -172,7 +173,13 @@ def make_handler(st: Settings):
                     a = json.loads(data or b"{}")
                 except Exception:
                     return self._forward_raw("POST", data)
-                return self._anthropic(a, data)
+                return self._adapted(A, a, data)
+            if self.path.split("?")[0].rstrip("/").endswith("/v1/responses"):
+                try:
+                    a = json.loads(data or b"{}")
+                except Exception:
+                    return self._forward_raw("POST", data)
+                return self._adapted(RS, a, data)
             if not self.path.rstrip("/").endswith("/chat/completions"):
                 return self._forward_raw("POST", data)
             try:
@@ -286,22 +293,23 @@ def make_handler(st: Settings):
                     row["stream"] = True
                 st.log(row)
 
-        def _anthropic(self, a, data):
+        def _adapted(self, ad, a, data):
+            """a request in another format (ad = the anthropic or responses module), checked in the chat shape"""
             try:
-                body, idx = A.to_openai(a)
+                body, idx = ad.to_openai(a)
             except Exception as e:
                 st.log({"error": repr(e)})
                 return self._forward_raw("POST", data)
             stream = bool(a.get("stream"))
             if st.mode == "log":
                 if stream:
-                    return self._a_log_stream(body, data)
+                    return self._a_log_stream(ad, body, data)
                 resp = self._up(data)
                 raw = resp.read()
                 status = getattr(resp, "status", None) or resp.code
                 if status == 200:
                     try:
-                        self._observe(body, A.msg_of(json.loads(raw)))
+                        self._observe(body, ad.msg_of(json.loads(raw)))
                     except Exception as e:
                         st.log({"error": repr(e)})
                 return self._send(status, raw, resp.headers.get("Content-Type") or "application/json")
@@ -311,13 +319,13 @@ def make_handler(st: Settings):
                 sent = guard.with_envelope(body, st.cfg, st.envelope_at, ls) if st.envelope else body
 
                 def call(ob):
-                    ab = A.carry(a, idx, body["messages"], ob["messages"])
+                    ab = ad.carry(a, idx, body["messages"], ob["messages"])
                     resp = self._up(json.dumps(ab, ensure_ascii=False).encode("utf-8"))
                     s2, raw2 = (getattr(resp, "status", None) or resp.code), resp.read()
                     if s2 != 200:
                         return s2, raw2, resp
                     r2 = json.loads(raw2)
-                    return s2, A.msg_of(r2), r2
+                    return s2, ad.msg_of(r2), r2
                 status, first, r = call(sent)
                 if status != 200:
                     return self._send(status, first, r.headers.get("Content-Type") or "application/json")
@@ -325,13 +333,13 @@ def make_handler(st: Settings):
                     final, used = self._gate_after(body, first, ls), None
                 else:
                     final, used = self._decide(body, sent, first, ls, False, call)   # message and response are used only on 200
-                out = A.put_msg(used if used is not None else r, final)
+                out = ad.put_msg(used if used is not None else r, final)
                 if stream:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Cache-Control", "no-cache")
                     self.end_headers()
-                    for x in A.sse(out):
+                    for x in ad.sse(out):
                         self.wfile.write(x)
                     self.wfile.flush()
                     return
@@ -339,10 +347,10 @@ def make_handler(st: Settings):
             except Exception as e:      # fail open
                 st.log({"error": repr(e)})
                 if stream:
-                    return self._a_log_stream(body, data, check=False)
+                    return self._a_log_stream(ad, body, data, check=False)
                 return self._forward_raw("POST", data)
 
-        def _a_log_stream(self, body, data, check=True):
+        def _a_log_stream(self, ad, body, data, check=True):
             resp = self._up(data)
             status = getattr(resp, "status", None) or resp.code
             if status != 200:
@@ -351,7 +359,7 @@ def make_handler(st: Settings):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            rd = A.StreamReader()
+            rd = ad.StreamReader()
             try:
                 while True:
                     line = resp.readline()
