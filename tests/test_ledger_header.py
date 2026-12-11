@@ -380,6 +380,15 @@ class PetShadowCountTest2(unittest.TestCase):
         self.assertIn("count_under", self._rules(self._two_calls(), "说实话我其实没有调用工具查询哦。"))
         self.assertEqual(self._rules(self._two_calls(), "东京和首尔各调用了一次，一共调用了2次工具。"), [])
 
+    def test_note_gives_exact_count(self):
+        """live pet enforce trial: a bare "3 on record" note left the model guessing a new wrong count"""
+        from grounding_proxy import guard
+        m, ls = self._two_calls()
+        f, note, _ = guard.review({"messages": m, "tools": self.T}, {"role": "assistant", "content": "这段对话里我一共调用了5次工具。"}, {}, ls)
+        self.assertIn("一共 2 次", note)
+        self.assertIn("convert_time x2", note)
+        self.assertIn("5 次", note)
+
     def test_no_calls(self):
         self.assertIn("count_over", self._rules(self._no_calls(), "在这段对话里我一共调用了3次工具。"))
         self.assertIn("call_no_record", self._rules(self._no_calls(), "纽约那次我调用了 convert_time 工具。"))

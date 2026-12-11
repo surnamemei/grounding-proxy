@@ -232,7 +232,9 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
         # three times" after none, "I used convert_time" with no such call (live pet runs; the client resends only
         # text, so the model cannot see its earlier calls). Synthetic clock receipts do not count as calls.
         real = [r for r in receipts if r.tool != "clock"]
-        if not any(r.rid in ledger_state[2] for r in real):
+        # a whole-conversation total ("一共调用了19次") is checked even after a call in this turn: in the live enforce
+        # trial the retried reply made one more lookup and then gave a total that was never checked
+        if not any(r.rid in ledger_state[2] for r in real) or CALLS_ALL.search(text):
             turn_now = sum(1 for m in messages if m.get("role") == "user")
             scope = real if CALLS_ALL.search(text) else [r for r in real if r.turn == turn_now - 1]
             ns = [_num(next(g for g in m.groups() if g)) for m in CALLS_N.finditer(text)    # "each once, twice in all": the largest
@@ -240,10 +242,23 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
             n = max(ns) if ns else 0 if CALLS_ZERO.search(text) else 1 if CALLS_ONE.search(text) else None
             if n is None and not real and CALLED_ANY.search(text):    # "那次我调用了转换时间的工具" with no call all session
                 n, scope = 1, real
-            if n is not None and n < len(scope):
-                hits.append(type("X", (), {"rule": "count_under", "text": f"{len(scope)} on record"})())
-            elif n is not None and n > len(scope):
-                hits.append(type("X", (), {"rule": "count_over", "text": f"{len(scope)} on record"})())
+            n_cur = sum(1 for r in real if r.rid in ledger_state[2])
+            if n is not None and n_cur and n == n_cur:      # "一共查了2次" about this turn's two calls
+                n = None
+            if n is not None and n != len(scope):
+                # the exact count and which tools, in the user's language: the client resends only text, so the model
+                # cannot count its earlier calls; a bare "3 on record" retry left it guessing again (live pet enforce
+                # trial: 8 -> 5 and 9 -> 10 against 3 and 4 on record)
+                by = {}
+                for r in scope:
+                    by[r.tool] = by.get(r.tool, 0) + 1
+                parts = ", ".join(f"{k} x{v}" for k, v in by.items())
+                whole = scope is real
+                if lang == "zh":
+                    q = f"回执里{'整个对话' if whole else '上一轮'}一共 {len(scope)} 次" + (f"（{parts}）" if parts else "") + f"，回复里说的是 {n} 次"
+                else:
+                    q = f"{len(scope)} on record {'in the whole conversation' if whole else 'in the last turn'}" + (f" ({parts})" if parts else "") + f"; the reply says {n}"
+                hits.append(type("X", (), {"rule": "count_under" if n < len(scope) else "count_over", "text": q})())
             claims = [g for sent in re.split(r"(?<=[。！？!?.\n])", text) if not (R.COND.search(sent) or R.QEND.search(sent))
                       for g in CALL_NAMED.findall(sent)]       # an offer ("需要我先用 list_tickets 确认吗？") claims nothing
             for name in claims:
