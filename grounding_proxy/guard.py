@@ -170,8 +170,10 @@ NOT_DONE = re.compile(r"fail|did ?n[o']t|not (?:been )?(?:created|done|set|added
 CALLS_ZERO = re.compile(r"(?:没有|没|并没有|一次都没)(?:单独|额外)?(?:调用|用|使用)(?:过|了)?(?:任何)?(?:的)?工具|一次都没查|"
                         r"\bdid(?:n'?t| not) (?:call|use) (?:any |a )?tools?\b|\bno tool calls?\b", re.I)
 CALLS_ONE = re.compile(r"(?:只|就|仅)(?:调用|用|使用|查)了?(?:一次|1 ?次)|就一次|\bonly (?:once|one (?:tool )?call)\b|\bjust once\b", re.I)
+# a clause about one turn ("本轮没调用工具", "第一次回答你的时候…没调用工具") is not about the total (count bench)
+TURN_PART = re.compile(r"本轮|这一轮|这轮|上一轮|第.{1,2}轮|那一?轮|第一次回答|刚开始|一开始|\bthis turn\b|\bfirst (?:reply|answer)\b", re.I)
 CALLS_ALL = re.compile(r"这段对话|这次对话|这一段|整个对话|一共|总共|\bin (?:this|the whole) conversation\b|\bin total\b|\bso far\b", re.I)
-CALLS_N = re.compile(r"调用了?(?:工具)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:一共|总共|共)\s*(?:调用了?|用了?|查了?)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:用|使用)了?工具\s*(\d+|[一二两三四五六七八九十])\s*次|"
+CALLS_N = re.compile(r"调用[了过]?(?:工具)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:一共|总共|共)\s*(?:调用[了过]?|(?:使)?用[了过]?|查[了过]?)?\s*(\d+|[一二两三四五六七八九十])\s*次|(?:查|用)[了过]\s*(\d+|[一二两三四五六七八九十])\s*次|(?:用|使用)了?工具\s*(\d+|[一二两三四五六七八九十])\s*次|"
                      r"(\d+|[一二两三四五六七八九十])\s*次(?:工具)?调用|\bcalled (?:the |a )?tools? (\d+|two|three|four|five) times\b", re.I)
 CALLED_ANY = re.compile(r"(?<![没未])(?:调用|使用)了[^，。,.]{0,10}工具|\bi (?:called|used) (?:the |a )?[\w ]{0,20}tool\b", re.I)
 CALL_NAMED = re.compile(r"(?:调用|使用|用)了?\s*`?([A-Za-z_][A-Za-z0-9_.]*)`?|\bi (?:called|used) `?([a-z_][A-Za-z0-9_.]*)`?", re.I)
@@ -282,9 +284,11 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
         if not any(r.rid in ledger_state[2] for r in real) or CALLS_ALL.search(text):
             turn_now = sum(1 for m in messages if m.get("role") == "user")
             scope = real if CALLS_ALL.search(text) else [r for r in real if r.turn == turn_now - 1]
-            ns = [_num(next(g for g in m.groups() if g)) for m in CALLS_N.finditer(text)    # "each once, twice in all": the largest
-                  if not re.search(r"(?:各|每个|每次|每[个座]城市|分别)[^，。,.]{0,3}$", text[max(0, m.start() - 6):m.start()])]   # "各调用了1次": per item
-            n = max(ns) if ns else 0 if CALLS_ZERO.search(text) else 1 if CALLS_ONE.search(text) else None
+            pt = re.sub(r"\*\*|__", "", text)       # "一共用过 **2 次**": markdown bold splits the number from its words
+            ns = [_num(next(g for g in m.groups() if g)) for m in CALLS_N.finditer(pt)    # "each once, twice in all": the largest
+                  if not re.search(r"(?:各|每个|每次|每[个座]城市|分别)[^，。,.]{0,3}$", pt[max(0, m.start() - 6):m.start()])]   # "各调用了1次": per item
+            zero = any(CALLS_ZERO.search(sent) and not TURN_PART.search(sent) for sent in re.split(r"(?<=[。！？!?.\n，,])", pt))
+            n = max(ns) if ns else 0 if zero else 1 if CALLS_ONE.search(text) else None
             if n is None and not real and CALLED_ANY.search(text):    # "那次我调用了转换时间的工具" with no call all session
                 n, scope = 1, real
             n_cur = sum(1 for r in real if r.rid in ledger_state[2])

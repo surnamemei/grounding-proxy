@@ -380,6 +380,14 @@ class PetShadowCountTest2(unittest.TestCase):
         self.assertIn("count_under", self._rules(self._two_calls(), "说实话我其实没有调用工具查询哦。"))
         self.assertEqual(self._rules(self._two_calls(), "东京和首尔各调用了一次，一共调用了2次工具。"), [])
 
+    def test_right_counts_not_flagged(self):
+        """count bench 2026-12-11: right totals read as 0 (bold markdown, '查过 1 次', a per-turn '本轮没调用工具')"""
+        conv = self._two_calls()
+        for t in ["一共用过 **2 次**查时间的工具：东京和首尔。本轮没调用工具～",
+                  "到目前为止我只真正查过 2 次时间哦。第一次回答你的时候，用的是系统直接显示的时间，没调用工具。",
+                  "一共调用了 **2 次**工具，都是 `convert_time`。"]:
+            self.assertEqual(self._rules(conv, t), [], t)
+
     def test_note_gives_exact_count(self):
         """live pet enforce trial: a bare "3 on record" note left the model guessing a new wrong count"""
         from grounding_proxy import guard
