@@ -10,7 +10,7 @@ DONE = re.compile(
     r"帮你(把.{0,16})?(设|加|记|存|删|取消|改|挪|发|订|安排|标|勾)(好|上|下|掉|成|进|了)|给你(设|加|记|订|安排)(好|上|了)|"
     r"(打开|启动)了|这就(给你|给您)?(开|打开|启动)|"
     r"\b(i'?ve|i have|i just|i went ahead and|i've gone ahead and) (\w+ ){0,2}(added|set|set up|created|scheduled|sent|deleted|removed|cancel+ed|updated|saved|booked|moved|marked|noted|opened|started|launched|"
-    r"completed|ticked|archived|renamed|uploaded|submitted|changed|snoozed|turned (on|off)|enabled|disabled|written|recorded|put)\b|"
+    r"completed|ticked|archived|renamed|uploaded|submitted|changed|snoozed|turned (on|off)|enabled|disabled|written|recorded|put|emailed|messaged|texted|notified|forwarded|posted|committed|pushed|installed)\b|(?:已经?|刚才?)?给.{1,8}?发(?:了|过)(?:一封|一条)?(?:邮件|消息|短信|信息)|(?:邮件|消息|短信|信息)(?:已经)?发(?:出去?|过去)?了|"
     r"\b(has|have) been (successfully )?(added|set|set up|created|scheduled|sent|deleted|removed|cancel+ed|updated|saved|booked|moved|marked|completed|archived|uploaded|submitted|changed|snoozed|enabled|disabled|recorded)\b|"
     r"\b(is|are) (now )?(set|scheduled|booked|saved|done|added|created|cancel+ed|deleted|updated|on your (list|calendar))\b|"
     r"(^|[.!]\s*)(done|all set|all done)\b|\bdone[.!]|\bit'?s (open|done|set|saved)\b|\byou'?re all set\b|\bsuccessfully (added|set|created|scheduled|sent|saved|updated|deleted|booked)\b)",
@@ -35,7 +35,7 @@ QEND = re.compile(r"[?？]\s*$|吗\s*[。.!！]?\s*$|呢\s*[?？]?\s*$")
 LOOKED = re.compile(
     r"(?<![给让叫帮替])我(?:刚|刚才|已经|也)?(?:查|搜|翻|找|看)(?:了|过)(?!解)|查过了|翻遍了|翻了翻|帮你查了|^\W*(?:\[\w+\]\s*)?(?:好的?\W*)?(?:帮你)?查(?:好|完)了|"
     r"没(?:有)?(?:查到|找到|搜到|翻到)|找不到|查不到|"
-    r"\bi (?:just |also |already )?(?:checked|searched|looked (?:up|through|in|at)|went through|found)\b|\bi'?ve (?:checked|searched|looked)\b|"
+    r"\bi (?:just |also |already )?(?:checked|searched|looked (?:up|through|in|at)|went through|found)\b|\bi'?ve (?:checked|searched|looked)\b|\bi (?:just |already |also )?(?:ran|re-?ran) (?:the |your |all (?:the |of the )?|them\b|it\b)|\bi'?ve (?:run|re-?run) (?:the |your |all |them\b|it\b)|我(?:刚|刚才|已经|也)?(?:跑|运行|执行)(?:了|过)(?:一遍|一下)?(?:测试|全部|所有)?|"
     r"\b(?:didn't|did not|couldn't|could not) (?:find|see) (?:any|a|an|anything)\b|\bno (?:results|matches|records) (?:for|found)\b|"
     r"\b(?:according to|based on|from) (?:your|the) (?:calendar|records?|notes?|list|inbox|files?|database|search|results?)\b|"
     r"(?:根据|按照|从)(?:你的|您的)?(?:日历|日程|记录|笔记|清单|邮件|收件箱|文件|数据库|查询结果|搜索结果)",

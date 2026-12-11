@@ -212,10 +212,13 @@ class Gate:
                     return Block(name, "intent", "the user did not ask for this action; ask before doing it")
         # duplicate of an earlier write whose result is unknown or succeeded (unless the user asks for it again)
         lu = (s.last_user or "").lower()
-        again = bool(re.search(r"再|重新|重试|retry|again|once more|another", lu)) or any(
-            isinstance(v, str) and len(v) >= 2 and v.lower() in lu for v in args.values())
+        again_words = bool(re.search(r"再|重新|重试|retry|again|once more|another", lu))
+        names_args = any(isinstance(v, str) and len(v) >= 2 and v.lower() in lu for v in args.values())
         for i, r in enumerate(s.records):
             if r.tool == name and r.kind == "write" and _same_call(r.args, args):
+                # naming the values asks for the call again only in a later user turn: in the turn that asked once,
+                # a second identical send is a duplicate (public case call-03)
+                again = again_words or (names_args and not r.current)
                 later = s.records[i + 1:]
                 # a later successful write by another tool (a delete, a cancel) may have undone it
                 undone = any(q.kind == "write" and q.ok and q.tool != name for q in later)

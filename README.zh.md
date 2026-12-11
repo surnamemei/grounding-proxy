@@ -139,4 +139,13 @@ Anthropic Messages 格式也支持：`POST /v1/messages` 同样有三种模式�
 
 一路走来的教训：事后删"无依据"的句子，不管用 NLI 模型还是用规则，每次测试都是删掉的正确内容比错误内容多。有用的是回答前给证据、把应用丢掉的回执补回来、执行前拦动作。
 
+## 公开测试集
+
+[`cases/minimal.jsonl`](cases/minimal.jsonl) 收了 31 条自己编的小例子，中英文都有：说做了或查了某事、工具输出里的数字和编号、时间、用户让它别查直接说、普通闲聊、该拦和不该拦的工具调用。每行是一次 OpenAI 格式的请求、模型的下一条消息和预期结果（`ok`、`retry` 或 `block`）。标签按例子本身该怎样定，不按本代理的表现定；它判错的那一条保留下来，标为 `known_miss`。别的检查工具也可以跑同一个文件。
+
+```bash
+grounding-proxy cases cases/minimal.jsonl     # 30/31 符合预期，1 条已知漏判
+python cases/make_minimal.py                  # 从源码重新生成
+```
+
 MIT 许可证。

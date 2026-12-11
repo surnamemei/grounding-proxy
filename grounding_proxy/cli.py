@@ -47,6 +47,15 @@ def main(argv=None):
         print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
         return 1 if rep.violations else 0
 
+    if argv and argv[0] == "cases":
+        ap = argparse.ArgumentParser(prog="grounding-proxy cases", description="Run a JSONL case file (see cases/minimal.jsonl) and compare each outcome with the expected one.")
+        ap.add_argument("file")
+        ap.add_argument("--config")
+        a = ap.parse_args(argv[1:])
+        from .cases import run
+        res = run(a.file, _load_cfg(a.config))
+        return 1 if res["fail"] else 0
+
     ap = argparse.ArgumentParser(prog="grounding-proxy", description="Quote or Quiet: an OpenAI-compatible proxy that checks the assistant's claims against tool receipts.")
     ap.add_argument("--upstream", required=True, help="upstream base URL, e.g. http://127.0.0.1:11434/v1 (Ollama), http://127.0.0.1:8080/v1 (llama.cpp)")
     ap.add_argument("--host", default="127.0.0.1")
