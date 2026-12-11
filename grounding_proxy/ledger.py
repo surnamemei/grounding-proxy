@@ -96,7 +96,7 @@ def _chain(messages):
                 continue
             if r == "assistant" and out and out[-1].startswith("a:"):
                 # consecutive assistant texts are one turn: some clients store the text spoken before a tool call and
-                # then the whole spoken text again (OLV with its own guard), others split it. Keep the whole text
+                # then the whole spoken text again (a chat client with an added reply guard), others split it. Keep the whole text
                 prev = out[-1][2:]
                 out[-1] = "a:" + (t if t.startswith(prev) else prev + t)
                 continue
@@ -245,13 +245,13 @@ class Ledger:
         ch = base + ["a:" + t]
         n = max([r.turn for r in receipts] + [sum(1 for x in ch if x.startswith("u:"))])
         # some clients keep the text the model wrote before its tool calls in the stored reply ("Let me check." +
-        # the answer; OLV in the live pet run), so file the receipts under that joined text too
+        # the answer; a chat client in a live run), so file the receipts under that joined text too
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         pre = [_norm(m.get("content")) for m in messages[last_user + 1:] if m.get("role") == "assistant" and m.get("tool_calls")]
         pre = [x for x in pre if x]
         chains = [ch] + ([base + ["a:" + _norm(sep.join(pre + [t]))] for sep in ("", " ")] if pre else [])
         # a client guard that asks again inside the turn adds a reply and a user note the stored history won't have
-        # (OLV's own guard, rule G1): file under the transcript without that pair too
+        # (seen live): file under the transcript without that pair too
         if len(base) >= 3 and base[-1].startswith("u:") and base[-2].startswith("a:") and base[-3].startswith("u:"):
             chains += [c[:-3] + c[-1:] for c in list(chains)]
         with self.lock:

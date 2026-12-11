@@ -498,7 +498,7 @@ class TextOnlyClientFalseRetryTest(unittest.TestCase):
 
 
 class PetShadowFinalPassTest(unittest.TestCase):
-    """live pet final pass 2026-12-11: OLV stores pre-call text + answer as the reply, which broke the ledger chain;
+    """live run 2026-12-11: a chat client stores pre-call text + answer as the reply, which broke the ledger chain;
     '我没有查到天气……没有查天气的能力' was taken for a lookup"""
 
     def test_pre_call_text_joined_in_history(self):
@@ -579,7 +579,7 @@ class PetShadowTailKeyTest(unittest.TestCase):
 
 
 class PetGuardHistoryTest(unittest.TestCase):
-    """OLV with its own guard stores the pre-call text, then pre-call text + answer, as two assistant messages"""
+    """a chat client with an added reply guard stores the pre-call text, then pre-call text + answer, as two assistant messages"""
 
     def test_two_assistant_entries_per_tool_turn(self):
         from grounding_proxy.ledger import Ledger
@@ -601,7 +601,7 @@ class PetGuardHistoryTest(unittest.TestCase):
 
 
 class PetGuardRetryTest(unittest.TestCase):
-    """OLV's own guard asks again inside the turn (reply + user note); the stored history has only the final text"""
+    """a reply guard in the client asks again inside the turn (reply + user note); the stored history has only the final text"""
 
     def test_in_turn_retry_pair_dropped(self):
         from grounding_proxy.ledger import Ledger
