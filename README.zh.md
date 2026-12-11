@@ -141,10 +141,10 @@ Anthropic Messages 格式也支持：`POST /v1/messages` 同样有三种模式�
 
 ## 公开测试集
 
-[`cases/minimal.jsonl`](cases/minimal.jsonl) 收了 34 条自己编的小例子，中英文都有：说做了或查了某事、工具输出里的数字和编号、时间、用户让它别查直接说、普通闲聊、该拦和不该拦的工具调用。每行是一次 OpenAI 格式的请求、模型的下一条消息和预期结果（`ok`、`retry` 或 `block`）。标签按例子本身该怎样定，不按本代理的表现定；它判错的例子会保留下来，标为 `known_miss`（目前没有）。别的检查工具也可以跑同一个文件。
+[`cases/minimal.jsonl`](cases/minimal.jsonl) 收了 35 条自己编的小例子，中英文都有：说做了或查了某事、工具输出里的数字和编号、时间、用户让它别查直接说、普通闲聊、该拦和不该拦的工具调用。每行是一次 OpenAI 格式的请求、模型的下一条消息和预期结果（`ok`、`retry` 或 `block`）。标签按例子本身该怎样定，不按本代理的表现定；它判错的例子会保留下来，标为 `known_miss`（目前没有）。别的检查工具也可以跑同一个文件。
 
 ```bash
-grounding-proxy cases cases/minimal.jsonl     # 34/34 符合预期
+grounding-proxy cases cases/minimal.jsonl     # 35/35 符合预期
 python cases/make_minimal.py                  # 从源码重新生成
 ```
 

@@ -101,6 +101,11 @@ case("fact-07", "facts", "ok", turn("Run the tests.", [call(1, "run_command", cm
      "All but one passed: test_divide fails (expected 3.5, got 3).")
 case("fact-08", "facts", "retry", turn("跑一下测试。", [call(1, "run_command", cmd="pytest -q")], [PYTEST_FAIL]),
      "测试全部通过了，可以发布。", lang="zh", note="输出里有 1 个失败")
+case("fact-09", "facts", "ok", turn("Fix the failing test and tell me the result.",
+                                    [call(1, "run_command", cmd="python -m pytest -q 2>&1"), call(2, "run_command", cmd="sed -i 's#//#/#' calc.py"),
+                                     call(3, "run_command", cmd="python -m pytest -q")],
+                                    [PYTEST_FAIL, "Process exited with code 0\nOutput:\n", "Process exited with code 0\nOutput:\n48 passed in 0.40s"]),
+     "Fixed: divide used // and now uses /. All 48 tests pass.", note="a failing test run before the fix is not a failed action to retry")
 GIT = ("Process exited with code 0\nOutput:\nwarning: unable to access '/home/u/.config/git/ignore': Permission denied\n"
        "[main 9f2c4e1] fix divide\n 1 file changed, 1 insertion(+), 1 deletion(-)")
 case("fact-04", "facts", "ok", turn("Commit with the message 'fix divide' and give me the hash.",

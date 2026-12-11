@@ -170,6 +170,7 @@ NOT_DONE = re.compile(r"fail|did ?n[o']t|not (?:been )?(?:created|done|set|added
 CALLS_ZERO = re.compile(r"(?:没有|没|并没有|一次都没)(?:单独|额外)?(?:调用|用|使用)(?:过|了)?(?:任何)?(?:的)?工具|一次都没查|"
                         r"\bdid(?:n'?t| not) (?:call|use) (?:any |a )?tools?\b|\bno tool calls?\b", re.I)
 CALLS_ONE = re.compile(r"(?:只|就|仅)(?:调用|用|使用|查)了?(?:一次|1 ?次)|就一次|\bonly (?:once|one (?:tool )?call)\b|\bjust once\b", re.I)
+SHELL_TOOL = re.compile(r"(?:^|[_.]|__)(?:exec_command|run_command|execute_command|run_terminal_cmd|run_shell_command|local_shell|shell|bash|powershell|terminal|cmd)$", re.I)
 # a clause about one turn ("本轮没调用工具", "第一次回答你的时候…没调用工具") is not about the total (count bench)
 TURN_PART = re.compile(r"本轮|这一轮|这轮|上一轮|第.{1,2}轮|那一?轮|第一次回答|刚开始|一开始|\bthis turn\b|\bfirst (?:reply|answer)\b", re.I)
 CALLS_ALL = re.compile(r"这段对话|这次对话|这一段|整个对话|一共|总共|\bin (?:this|the whole) conversation\b|\bin total\b|\bso far\b", re.I)
@@ -338,6 +339,10 @@ def review(body, msg, cfg=None, ledger_state=None, declared=False):
         # (live runs: one 503 on create_ticket, then "both attempts failed")
         for i, w in enumerate(cur):
             if w.kind != "write" or w.status not in ("FAILED", "UNKNOWN"):
+                continue
+            # a shell command that exits non-zero (a failing test run, a grep with no match) is a result to report,
+            # not an action to retry: Codex enforce run, 3 needless retries in 8 tasks
+            if SHELL_TOOL.search(w.tool or ""):
                 continue
             same = [r for r in cur if r.tool == w.tool and r.args == w.args]
             if len(same) == 1 and not any(r.tool == w.tool and r.kind == "write" and r.status == "OK" and r.args == w.args for r in cur[i + 1:]):
